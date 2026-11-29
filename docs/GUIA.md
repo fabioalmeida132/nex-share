@@ -359,8 +359,17 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 **Transmitir (app → aba *Compartilhar*):**
 
-1. Escolha a **Tela** (monitor), a **Qualidade**, a **Taxa de quadros**, se quer **compartilhar o som do PC** e, se quiser narrar, o **Microfone** ("Nenhum" por padrão).
-2. Clique em **Compartilhar tela**. Não aparece seletor do navegador: a captura começa direto no monitor escolhido.
+1. Em **O que compartilhar**, escolha um **monitor** ou uma **janela** (ex.: *Counter-Strike 2 · cs2.exe*). Escolha também a **Qualidade**, a **Taxa de quadros**, se quer **compartilhar o som do PC** e, se quiser narrar, o **Microfone** ("Nenhum" por padrão).
+2. Clique em **Compartilhar tela**. Não aparece seletor do navegador: a captura começa direto no que foi escolhido.
+
+**Monitor ou janela:**
+
+- **Janela** (Windows Graphics Capture): só aquela janela vai, mesmo coberta por outras; notificações e o resto da área de trabalho ficam de fora. Se você redimensionar a janela, a imagem é reescalada mantendo a proporção.
+- **Monitor** (Desktop Duplication): vai tudo o que aparece naquela tela.
+- Abriu um programa depois? Clique em **↻** para atualizar a lista. Janelas minimizadas não aparecem (o Windows não as captura).
+- Dá para **trocar ao vivo**: escolha outro monitor ou outra janela durante a transmissão. Só o vídeo reinicia (menos de 1 s); o código e os espectadores continuam.
+- Se a janela transmitida for fechada, a transmissão de vídeo para com um aviso; escolha outra fonte e clique em **Voltar a compartilhar**.
+- No Linux só existe a opção de tela inteira.
 3. Copie o **código** ou o **link** e envie.
 4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · o que vai no áudio (*som do PC + microfone*, *som do PC*, *microfone* ou *sem som*) · prioridade de GPU.
 
@@ -446,7 +455,9 @@ docker logs -f telashare-turn
 | Espectador vê o vídeo, mas sem som | o navegador bloqueou som automático | clique em **🔊 Ativar som** na barra do player |
 | "Nenhum codificador H.264 funcionou" | driver de vídeo desatualizado ou ausente | atualize o driver da NVIDIA/AMD/Intel |
 | "FFmpeg não encontrado" | instalação incompleta | reinstale o app (o `ffmpeg.exe` fica ao lado do `TelaShare.exe`) |
-| Monitor que não aparece na lista | monitor ligado a outra placa de vídeo (notebook com duas GPUs) | por enquanto só os monitores da placa principal aparecem |
+| Monitor que não aparece na lista | monitor ligado a outra placa de vídeo (notebook com duas GPUs) | por enquanto só os monitores da placa principal aparecem; escolha a **janela** do programa em vez do monitor |
+| Janela que não aparece na lista | estava minimizada ou abriu depois | restaure a janela e clique em **↻** |
+| Janela com imagem preta | alguns programas bloqueiam captura (players com DRM, como Netflix no navegador) | não há como contornar; compartilhe outra coisa |
 
 ---
 

@@ -17,8 +17,14 @@ export async function initShare() {
   for (const id of SETTING_IDS) if (saved[id]) $(id).value = saved[id];
   if (saved.audio !== undefined) $('audio').checked = saved.audio;
 
+  // Source values: "screen:<monitor index>" or "window:<HWND>".
+  const source = () => {
+    const [kind, id] = ($('screen').value || 'screen:0').split(':');
+    return kind === 'window' ? { screen: 0, window: Number(id) } : { screen: Number(id), window: null };
+  };
+
   const options = () => ({
-    screen: Number($('screen').value),
+    ...source(),
     quality: $('quality').value,
     fps: Number($('fps').value),
     audio: $('audio').checked,
@@ -29,7 +35,7 @@ export async function initShare() {
     const o = options();
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ quality: o.quality, fps: o.fps, audio: o.audio, screen: o.screen, mic: o.mic }),
+      JSON.stringify({ quality: o.quality, fps: o.fps, audio: o.audio, source: $('screen').value, mic: o.mic }),
     );
   }
 
@@ -41,24 +47,42 @@ export async function initShare() {
     }
   }
 
-  async function loadScreens() {
+  const option = (value, text) => Object.assign(document.createElement('option'), { value, textContent: text });
+  const short = (text, max = 60) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+  /** Monitors and open application windows in one list; keeps the current choice when possible. */
+  async function loadSources() {
+    const select = $('screen');
+    const current = select.value || saved.source;
+    let screens = [];
+    let windows = [];
     try {
-      const screens = await invoke('share_screens');
-      $('screen').replaceChildren(
-        ...screens.map((s) =>
-          Object.assign(document.createElement('option'), {
-            value: String(s.index),
-            textContent: [s.name, s.width && `${s.width}×${s.height}`, s.primary && s.width && '(principal)']
-              .filter(Boolean)
-              .join(' · '),
-          }),
-        ),
-      );
-      if (saved.screen !== undefined && screens.some((s) => s.index === saved.screen)) $('screen').value = String(saved.screen);
+      screens = await invoke('share_screens');
     } catch (err) {
-      $('screen').replaceChildren(Object.assign(document.createElement('option'), { value: '0', textContent: 'Tela principal' }));
       setStatus(statusEl, String(err), 'error');
     }
+    try {
+      windows = await invoke('share_windows');
+    } catch (err) {
+      console.warn('[TelaShare] janelas:', err);
+    }
+    const monitors = Object.assign(document.createElement('optgroup'), { label: 'Monitores' });
+    monitors.append(
+      ...(screens.length ? screens : [{ index: 0, name: 'Tela principal', width: 0 }]).map((s) =>
+        option(
+          `screen:${s.index}`,
+          [s.primary && s.width ? `${s.name} (principal)` : s.name, s.width && `${s.width}×${s.height}`].filter(Boolean).join(' · '),
+        ),
+      ),
+    );
+    const groups = [monitors];
+    if (windows.length) {
+      const apps = Object.assign(document.createElement('optgroup'), { label: 'Janelas' });
+      apps.append(...windows.map((w) => option(`window:${w.id}`, short(w.exe ? `${w.title} · ${w.exe}` : w.title))));
+      groups.push(apps);
+    }
+    select.replaceChildren(...groups);
+    if (current && [...select.options].some((o) => o.value === current)) select.value = current;
   }
 
   async function loadMics() {
@@ -86,7 +110,6 @@ export async function initShare() {
     $('share-btn').textContent = room ? 'Voltar a compartilhar' : 'Compartilhar tela';
     $('stop-btn').hidden = !live;
     $('end-btn').hidden = !room;
-    $('screen').disabled = live;
     $('audio').disabled = live;
     $('mic').disabled = live; // audio sources are fixed while live
 
@@ -98,7 +121,7 @@ export async function initShare() {
     const screenName = $('screen').selectedOptions[0]?.textContent ?? '';
     $('stage-info').textContent = live
       ? `Transmitindo: ${screenName}`
-      : 'Escolha a tela ao lado e clique em “Compartilhar tela”.';
+      : 'Escolha ao lado o monitor ou a janela e clique em “Compartilhar tela”.';
 
     $('send-stats').hidden = !live;
     $('send-stats').textContent = stats
@@ -166,7 +189,13 @@ export async function initShare() {
     });
   }
   $('audio').addEventListener('change', saveSettings);
-  $('screen').addEventListener('change', saveSettings);
+  // Switching the source while live restarts only the video (like Discord's "change screen").
+  $('screen').addEventListener('change', () => {
+    saveSettings();
+    if (state.live) call('share_update', { options: options() });
+    render();
+  });
+  $('refresh-sources').addEventListener('click', loadSources);
   $('mic').addEventListener('change', saveSettings);
   $('copy-code-btn').addEventListener('click', copy('copy-code-btn', 'code', () => formatCode(state.room.code)));
   $('copy-link-btn').addEventListener('click', copy('copy-link-btn', 'room-link', () => roomLink(state.room.code)));
@@ -176,7 +205,7 @@ export async function initShare() {
     render();
   });
   render();
-  await Promise.all([loadScreens(), loadMics()]);
+  await Promise.all([loadSources(), loadMics()]);
   state = await invoke('share_state').catch(() => state);
   render();
 }

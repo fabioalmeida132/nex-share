@@ -23,14 +23,17 @@
     <!-- Sharing -->
     <section id="panel-share" role="tabpanel" aria-labelledby="tab-share" class="share">
       <div class="stage">
-        <div id="stage-info" class="empty">Escolha a tela ao lado e clique em <strong>Compartilhar tela</strong>.</div>
+        <div id="stage-info" class="empty">Escolha ao lado o monitor ou a janela e clique em <strong>Compartilhar tela</strong>.</div>
       </div>
 
       <aside class="side">
         <div class="card">
           <h2>Transmissão</h2>
-          <label>Tela
-            <select id="screen"><option value="">Carregando…</option></select>
+          <label>O que compartilhar
+            <span class="select-row">
+              <select id="screen"><option value="">Carregando…</option></select>
+              <button id="refresh-sources" class="btn icon" type="button" title="Atualizar lista de janelas" aria-label="Atualizar lista de janelas">↻</button>
+            </span>
           </label>
           <label>Qualidade
             <select id="quality">

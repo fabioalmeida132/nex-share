@@ -34,7 +34,7 @@ use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
 
-pub use screens::Screen;
+pub use screens::{AppWindow, Screen};
 
 /// Receives every state change (the app forwards it to the UI).
 pub type StateListener = Arc<dyn Fn(ShareState) + Send + Sync>;
@@ -46,6 +46,9 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 #[derive(Deserialize, Clone)]
 pub struct ShareOptions {
     pub screen: u32,
+    /// Capture this application window (HWND from `Sharing::windows`) instead of the screen.
+    #[serde(default)]
+    pub window: Option<u64>,
     pub quality: String,
     pub fps: u32,
     /// Everything the PC plays.
@@ -139,6 +142,10 @@ impl Sharing {
         ffmpeg::microphones()
     }
 
+    pub fn windows(&self) -> Result<Vec<AppWindow>, String> {
+        screens::windows()
+    }
+
     pub fn screens(&self) -> Result<Vec<Screen>, String> {
         screens::list()
     }
@@ -149,10 +156,7 @@ impl Sharing {
 
     pub async fn start(&self, options: ShareOptions) -> Result<(), String> {
         let encoder = probe_cached().await?;
-        let screen_size = screens::list()
-            .ok()
-            .and_then(|list| list.into_iter().find(|s| s.index == options.screen))
-            .map(|s| (s.width, s.height));
+        let screen_size = source_size(&options);
         let mut inner = self.inner.lock().unwrap();
         inner.status = None;
         if inner.session.is_none() {
@@ -177,14 +181,16 @@ impl Sharing {
         Ok(())
     }
 
-    /// Restarts the video capture with new quality/fps; audio and viewers stay connected.
+    /// Restarts the video capture with new source/quality/fps; audio and viewers stay connected.
     pub fn update(&self, options: ShareOptions) {
+        let size = source_size(&options);
         let mut inner = self.inner.lock().unwrap();
         let Some(session) = inner.session.as_mut() else { return };
         let Some(stats) = session.capture.as_ref().map(|c| c.stats.clone()) else { return };
         // Audio sources can't change while live (the UI locks them).
         let (audio, mic) = session.options.as_ref().map(|o| (o.audio, o.mic.clone())).unwrap_or_default();
         session.options = Some(ShareOptions { audio, mic, ..options });
+        session.screen_size = size;
         let video = spawn_video(&self.inner, session, stats);
         if let Some(capture) = session.capture.as_mut() {
             std::mem::replace(&mut capture.video, video).abort();
@@ -378,6 +384,7 @@ fn session_video_options(session: &Session) -> ffmpeg::VideoOptions {
     let (max_height, kbps) = options.profile();
     ffmpeg::VideoOptions {
         screen: options.screen,
+        window: options.window,
         max_height,
         fps: options.fps(),
         kbps,
@@ -404,6 +411,7 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
         None => (0, 0),
     };
     let frame = Duration::from_secs_f64(1.0 / o.fps as f64);
+    let max_gap = Duration::from_secs(1);
     let encoder = o.encoder.label();
     let track = session.video.clone();
     let inner = inner.clone();
@@ -412,10 +420,16 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
         let capture = ffmpeg::run_video(o, tx);
         let send = async {
             let mut window = (Instant::now(), 0u32, 0usize);
+            let mut last: Option<Instant> = None;
             while let Some(unit) = rx.recv().await {
+                // Window capture only delivers frames when the window changes, so each frame
+                // lasts until the next one: measure it instead of assuming 1/fps.
+                let now = Instant::now();
+                let duration = last.map_or(frame, |t| now.duration_since(t).clamp(Duration::from_millis(1), max_gap));
+                last = Some(now);
                 window.1 += 1;
                 window.2 += unit.data.len();
-                let sample = Sample { data: unit.data.into(), duration: frame, ..Default::default() };
+                let sample = Sample { data: unit.data.into(), duration, ..Default::default() };
                 let _ = track.write_sample(&sample).await;
                 let elapsed = window.0.elapsed().as_secs_f64();
                 if elapsed >= 1.0 {
@@ -446,6 +460,14 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
             guard.emit();
         }
     })
+}
+
+/// Native size of the chosen monitor or window, used for the stats line.
+fn source_size(options: &ShareOptions) -> Option<(u32, u32)> {
+    match options.window {
+        Some(id) => screens::windows().ok()?.into_iter().find(|w| w.id == id).map(|w| (w.width, w.height)),
+        None => screens::list().ok()?.into_iter().find(|s| s.index == options.screen).map(|s| (s.width, s.height)),
+    }
 }
 
 fn sound_label(session: &Session) -> &'static str {

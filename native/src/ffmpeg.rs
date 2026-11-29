@@ -121,6 +121,8 @@ fn last_line(stderr: &[u8]) -> String {
 
 pub struct VideoOptions {
     pub screen: u32,
+    /// Capture this window (HWND) instead of the screen (Windows only).
+    pub window: Option<u64>,
     pub max_height: u32,
     pub fps: u32,
     pub kbps: u32,
@@ -137,21 +139,30 @@ fn test_source() -> bool {
 /// scaled on the CPU, which stalls when a game keeps the GPU busy.
 fn video_command(o: &VideoOptions, gpu: bool) -> Command {
     let mut cmd = command();
-    let scale = format!("scale=-2:min(ih\\,{})", o.max_height);
+    // Even height: NV12/H.264 need even dimensions (windows can have any size).
+    let height = format!("trunc(min(ih\\,{})/2)*2", o.max_height);
+    let scale = format!("scale=-2:{height}");
     if test_source() {
         let src = format!("testsrc2=size=1920x1080:rate={}", o.fps);
         cmd.args(["-re", "-f", "lavfi", "-i", &src, "-vf", &format!("{scale},format=nv12")]);
     } else if cfg!(windows) {
-        let grab = format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", o.screen, o.fps);
+        let grab = match o.window {
+            // Windows Graphics Capture of one window: works while it's covered, follows resizes.
+            Some(hwnd) => format!(
+                "gfxcapture=hwnd={hwnd}:max_framerate={}:capture_cursor=1:display_border=0:resize_mode=scale_aspect",
+                o.fps
+            ),
+            None => format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", o.screen, o.fps),
+        };
         let filters = if gpu {
-            format!("{grab},scale_d3d11=width=-2:height=min(ih\\,{}):format=nv12", o.max_height)
+            format!("{grab},scale_d3d11=width=-2:height={height}:format=nv12")
         } else {
             format!("{grab},hwdownload,format=bgra,{scale},format=nv12")
         };
         cmd.args(["-filter_complex", &filters]);
     } else {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
-        let _ = o.screen; // x11grab captures the whole X screen
+        let _ = (o.screen, o.window); // x11grab captures the whole X screen
         cmd.args(["-f", "x11grab", "-framerate", &o.fps.to_string(), "-draw_mouse", "1", "-i", &display]);
         cmd.args(["-vf", &format!("{scale},format=nv12")]);
     }
