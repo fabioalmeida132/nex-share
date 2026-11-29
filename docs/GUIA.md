@@ -1,0 +1,420 @@
+# TelaShare: guia completo
+
+Este guia explica como o TelaShare funciona, como colocar o servidor na sua VPS com Docker e como configurar e gerar o app para Windows e Linux.
+
+- [1. O que é](#1-o-que-é)
+- [2. Como funciona](#2-como-funciona)
+- [3. O que vai rodar na VPS](#3-o-que-vai-rodar-na-vps)
+- [4. Deploy na VPS](#4-deploy-na-vps)
+  - [4.1 Preparar a VPS](#41-preparar-a-vps)
+  - [4.2 Opção A: Dockerfile (docker build + docker run)](#42-opção-a-dockerfile-docker-build--docker-run)
+  - [4.3 Opção B: tudo com docker compose](#43-opção-b-tudo-com-docker-compose)
+  - [4.4 Conferir se está funcionando](#44-conferir-se-está-funcionando)
+- [5. Configurar e gerar o app](#5-configurar-e-gerar-o-app)
+- [6. Usando](#6-usando)
+- [7. Atualizar, logs e manutenção](#7-atualizar-logs-e-manutenção)
+- [8. Problemas comuns](#8-problemas-comuns)
+- [9. Limites e segurança](#9-limites-e-segurança)
+
+---
+
+## 1. O que é
+
+| Onde | O que dá para fazer |
+|---|---|
+| **App TelaShare** (Windows e Linux) | Compartilhar a tela e assistir transmissões colando o **código** (`K7P-2QX`) ou o **link da sala** |
+| **Site na sua VPS** (`https://seu-dominio/`) | Só **assistir**. Abrir `https://seu-dominio/?sala=K7P2QX` já entra direto na transmissão |
+
+## 2. Como funciona
+
+```
+        ┌──────────────── VPS ────────────────┐
+        │  Caddy/nginx (HTTPS)                │
+        │     └─ tela-server  (salas, códigos,│
+        │                      sinalização,   │
+        │                      página web)    │
+        │  coturn (TURN: repasse de vídeo     │
+        │          só quando necessário)      │
+        └───────▲──────────────────▲──────────┘
+     sinalização│(WebSocket)       │sinalização
+                │                  │
+   ┌────────────┴──┐   vídeo    ┌──┴─────────────┐
+   │ App de quem   │═══════════▶│ App ou navegador│
+   │ transmite     │  WebRTC    │ de quem assiste │
+   └───────────────┘  direto    └─────────────────┘
+```
+
+Passo a passo de uma transmissão:
+
+1. **Você clica em "Compartilhar tela"** no app e escolhe a tela ou janela (o seletor é o do próprio sistema).
+2. O app abre um WebSocket com o servidor da VPS e **cria uma sala**. O servidor responde com:
+   - o **código** de 6 caracteres (`K7P-2QX`; sem `0/O` e `1/I`, para não confundir);
+   - um **segredo da sala**, que só o seu app conhece e que serve para reconectar caso a internet oscile;
+   - **credenciais TURN temporárias** (válidas por 12 h).
+3. Você envia o **código** ou o **link** (`https://seu-dominio/?sala=K7P2QX`) para quem vai assistir.
+4. **Quem assiste** cola o código no app, ou abre o link no navegador. O servidor coloca essa pessoa na sala e avisa o seu app.
+5. Seu app e o espectador trocam, **através do servidor**, as informações de conexão WebRTC (oferta/resposta SDP e candidatos ICE). Isso é a "sinalização" e são poucos kB.
+6. **O vídeo vai direto do seu PC para o espectador** (ponto a ponto). O servidor não vê nem grava o vídeo.
+7. Se a rede de alguém bloquear conexão direta (4G, rede corporativa, alguns roteadores), o vídeo passa pelo **TURN** da VPS, que só repassa os pacotes, já criptografados pelo WebRTC.
+
+Detalhes:
+
+- **Qualidade:** cada espectador recebe uma transmissão própria. Dá para escolher resolução (720p a "Original"), FPS (15/30/60), prioridade (*Nitidez* para texto e código, *Fluidez* para jogos) e codec (H.264 com aceleração por hardware, VP9 ou AV1). Resolução, FPS e prioridade mudam **ao vivo**. A transmissão já começa perto da qualidade escolhida, sem a rampa de ~15 s que o WebRTC tem por padrão.
+- **Pausar** para a captura, mas mantém a sala: quem está assistindo fica esperando você voltar, com o mesmo código.
+- **Encerrar transmissão** apaga a sala: o código para de funcionar e a próxima transmissão ganha um código novo.
+- **Fechou o app ou caiu a internet?** A sala espera **2 minutos**. Se o app voltar nesse tempo, continua com o mesmo código. Se não voltar, a sala é apagada.
+- **A sinalização caiu, mas o vídeo continua?** O vídeo não depende do servidor depois de conectado, então continua passando enquanto o app reconecta sozinho.
+
+## 3. O que vai rodar na VPS
+
+| Serviço | Para quê | Portas |
+|---|---|---|
+| `tela-server` (Dockerfile em `server/Dockerfile`) | salas, códigos, sinalização, credenciais TURN e a página web de assistir | 8080 (interna, atrás do proxy) |
+| Proxy HTTPS (Caddy ou nginx) | HTTPS/WSS para o site e para o app | 80 e 443 TCP |
+| `coturn` | TURN/STUN | 3478 UDP+TCP, 49160–49200 UDP |
+
+O servidor **não guarda nada em disco**: as salas ficam só na memória. Reiniciar o container encerra as transmissões em andamento, e não há banco de dados nem backup.
+
+Consumo: o `tela-server` usa poucos MB de RAM e quase nada de CPU. A banda da VPS só é usada de verdade quando o TURN entra em ação (cerca de 5 Mbps por espectador que precisar dele).
+
+### Variáveis de ambiente do `tela-server`
+
+| Variável | Obrigatória | Exemplo | O que faz |
+|---|---|---|---|
+| `PORT` | não (8080) | `8080` | porta HTTP interna |
+| `TURN_URLS` | para usar TURN | `turn:exemplo.com:3478?transport=udp,turn:exemplo.com:3478?transport=tcp` | endereços do coturn, separados por vírgula |
+| `TURN_SECRET` | para usar TURN | `9f2c…` (64 hex) | **o mesmo** `static-auth-secret` do coturn |
+| `STUN_URLS` | não | `stun:exemplo.com:3478` | STUN (padrão: STUN público do Google) |
+| `TRUST_PROXY` | **sim, atrás de proxy** | `1` | usa o IP real do cliente (`X-Forwarded-For`) no limite de tentativas. **Só ligue se a porta 8080 não estiver exposta para a internet** |
+
+---
+
+## 4. Deploy na VPS
+
+### 4.1 Preparar a VPS
+
+**1. Domínio.** Crie um registro DNS `A` apontando para o IP da VPS (por exemplo `tela.seudominio.com`).
+Se não tiver domínio, use o **sslip.io**, que não precisa de cadastro: para o IP `203.0.113.10`, o domínio é `203-0-113-10.sslip.io` e funciona com HTTPS.
+
+**2. Docker.** Se ainda não tiver:
+
+```bash
+curl -fsSL https://get.docker.com | sh
+```
+
+**3. Firewall.** Exemplo com `ufw` (libere as mesmas portas no painel do provedor, se ele tiver firewall próprio):
+
+```bash
+sudo ufw allow 22/tcp            # não se tranque fora do SSH
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 3478/tcp
+sudo ufw allow 3478/udp
+sudo ufw allow 49160:49200/udp
+sudo ufw enable
+```
+
+**4. Enviar o projeto para a VPS.** Com git, ou copiando do seu PC:
+
+```bash
+# do seu PC (WSL), na pasta acima de tela-share/
+rsync -av --exclude target --exclude node_modules tela-share/ usuario@IP-DA-VPS:~/telashare/
+```
+
+**5. Gerar o segredo do TURN** (guarde-o, ele é usado em dois lugares):
+
+```bash
+openssl rand -hex 32
+```
+
+### 4.2 Opção A: Dockerfile (docker build + docker run)
+
+Use esta opção se você quer controlar cada container, ou se **a VPS já tem um nginx/Caddy** nas portas 80/443.
+
+**1. Gerar a imagem.** Rode na raiz do projeto, porque o build precisa das pastas `server/` e `ui/`:
+
+```bash
+cd ~/telashare
+docker build -f server/Dockerfile -t telashare .
+```
+
+**2. Rodar o servidor**, publicado **só no localhost** (o proxy é quem fica exposto):
+
+```bash
+DOMAIN=tela.seudominio.com
+TURN_SECRET=cole-o-segredo-aqui
+
+docker run -d --name telashare --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 \
+  -e TRUST_PROXY=1 \
+  -e STUN_URLS="stun:$DOMAIN:3478" \
+  -e TURN_URLS="turn:$DOMAIN:3478?transport=udp,turn:$DOMAIN:3478?transport=tcp" \
+  -e TURN_SECRET="$TURN_SECRET" \
+  telashare
+```
+
+**3. Rodar o TURN (coturn):**
+
+```bash
+PUBLIC_IP=203.0.113.10   # IP público da VPS
+
+docker run -d --name telashare-turn --restart unless-stopped --network host \
+  coturn/coturn:4 -n --log-file=stdout \
+  --listening-port=3478 --min-port=49160 --max-port=49200 \
+  --use-auth-secret --static-auth-secret="$TURN_SECRET" \
+  --realm="$DOMAIN" --external-ip="$PUBLIC_IP" \
+  --fingerprint --no-cli --no-multicast-peers --no-tls --no-dtls \
+  --denied-peer-ip=0.0.0.0-0.255.255.255 \
+  --denied-peer-ip=10.0.0.0-10.255.255.255 \
+  --denied-peer-ip=100.64.0.0-100.127.255.255 \
+  --denied-peer-ip=127.0.0.0-127.255.255.255 \
+  --denied-peer-ip=169.254.0.0-169.254.255.255 \
+  --denied-peer-ip=172.16.0.0-172.31.255.255 \
+  --denied-peer-ip=192.168.0.0-192.168.255.255
+```
+
+> As linhas `--denied-peer-ip` impedem que alguém use o seu TURN para acessar a rede interna da VPS. Não remova.
+
+**4. HTTPS na frente do servidor.** Escolha **um** dos três:
+
+**a) Já tem Caddy:** adicione ao Caddyfile e recarregue.
+
+```caddyfile
+tela.seudominio.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+**b) Já tem nginx** (certificado via certbot). O bloco precisa repassar o WebSocket:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name tela.seudominio.com;
+    # ssl_certificate / ssl_certificate_key do certbot aqui
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        # Substitui (não acrescenta): o servidor confia no primeiro IP desta lista.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_read_timeout 1h;
+    }
+}
+```
+
+**c) Não tem proxy nenhum:** suba um Caddy em container, que emite o certificado sozinho:
+
+```bash
+mkdir -p ~/telashare-caddy && cat > ~/telashare-caddy/Caddyfile <<EOF
+$DOMAIN {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+}
+EOF
+
+docker run -d --name telashare-caddy --restart unless-stopped --network host \
+  -v ~/telashare-caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v telashare-caddy-data:/data \
+  caddy:2
+```
+
+### 4.3 Opção B: tudo com docker compose
+
+Sobe servidor + Caddy + coturn de uma vez. Use se as portas 80/443 da VPS estiverem livres.
+
+```bash
+cd ~/telashare/deploy
+cp .env.example .env
+nano .env        # DOMAIN, PUBLIC_IP e TURN_SECRET
+docker compose up -d --build
+```
+
+O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `server/Dockerfile` da opção A.
+
+### 4.4 Conferir se está funcionando
+
+1. **Site:** abra `https://tela.seudominio.com/`. Deve aparecer "Assistir uma transmissão" com cadeado de HTTPS válido.
+2. **Logs do servidor:** `docker logs telashare` deve mostrar `ouvindo na porta 8080`. Se aparecer `TURN desativado`, faltou `TURN_URLS` ou `TURN_SECRET`.
+3. **TURN:** gere uma credencial de teste na VPS:
+
+   ```bash
+   u="$(( $(date +%s) + 3600 )):teste"
+   p=$(printf %s "$u" | openssl dgst -sha1 -hmac "$TURN_SECRET" -binary | base64)
+   echo "usuário: $u"; echo "senha:   $p"
+   ```
+
+   Abra <https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/>, adicione `turn:tela.seudominio.com:3478` com esse usuário e essa senha e clique em *Gather candidates*. Se aparecer um candidato do tipo **`relay`**, o TURN está funcionando.
+
+---
+
+## 5. Configurar e gerar o app
+
+### 5.1 Apontar para a sua VPS
+
+Edite `ui/config.js` e troque `SEU-DOMINIO` pelo seu domínio:
+
+```js
+const APP_SERVER_URL = localStorage.getItem('telashare:server') || 'wss://tela.seudominio.com/ws';
+```
+
+Depois de trocar o domínio, **gere o app de novo**: o endereço fica embutido nele. A página web da VPS não precisa disso, porque sempre usa o próprio domínio.
+
+### 5.2 Ferramentas
+
+| Ferramenta | Versão | Onde baixar |
+|---|---|---|
+| Rust | 1.77 ou mais nova | <https://rustup.rs> |
+| Node.js | 18 ou mais novo | <https://nodejs.org> |
+
+Na pasta do projeto, uma vez só:
+
+```bash
+npm install
+```
+
+### 5.3 Windows
+
+Compile **no próprio Windows**, não no WSL. Precisa também do *Microsoft C++ Build Tools*: no instalador do Visual Studio Build Tools, marque "Desenvolvimento para desktop com C++". O WebView2 já vem no Windows 10/11.
+
+```powershell
+npm run build
+```
+
+Os instaladores ficam em:
+
+- `src-tauri\target\release\bundle\msi\TelaShare_0.1.0_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\TelaShare_0.1.0_x64-setup.exe`
+
+Distribua o `-setup.exe` para os amigos. Na primeira execução, o Windows SmartScreen pode avisar que o app é de "editor desconhecido", porque não tem assinatura de código: clique em *Mais informações → Executar assim mesmo*.
+
+### 5.4 Linux
+
+Dependências (Ubuntu/Debian):
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+npm run build
+```
+
+Os instaladores ficam em `src-tauri/target/release/bundle/`: `deb/`, `rpm/` e `appimage/`.
+
+> ⚠️ **Limitação importante do Linux.** No Linux, o Tauri usa o **WebKitGTK** da distribuição, e muitas distros o distribuem **sem WebRTC**. O app tenta ligar o WebRTC e a captura de tela. Se o sistema não suportar, aparece um aviso no topo do app.
+> - Sem WebRTC, o app não transmite nem assiste nesse Linux. Para **assistir**, use o link no Chrome ou no Firefox.
+> - **Compartilhar**, nesse caso, só pelo app no Windows (ou num Linux cujo WebKitGTK tenha WebRTC).
+> - Teste no seu Linux antes de divulgar: `npm run dev` abre o app; veja se aparece o aviso.
+
+### 5.5 Rodar em modo desenvolvimento
+
+```bash
+npm run dev
+```
+
+Para apontar o app para outro servidor sem recompilar (por exemplo um servidor local de testes), abra o console do app (botão direito → Inspecionar, só em modo dev) e rode:
+
+```js
+localStorage.setItem('telashare:server', 'ws://127.0.0.1:8090/ws'); location.reload();
+```
+
+Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica em `http://127.0.0.1:8090/`).
+
+---
+
+## 6. Usando
+
+**Transmitir (app → aba *Compartilhar*):**
+
+1. Escolha **Qualidade**, **Taxa de quadros**, **Priorizar** e **Codec**.
+2. Clique em **Compartilhar tela** e escolha a tela ou janela.
+3. Copie o **código** ou o **link** e envie.
+4. A lista *Assistindo* mostra quem está conectado.
+
+**Assistir:**
+
+- **No app:** aba *Assistir*, cole o código ou o link e clique em *Assistir*.
+- **No navegador:** abra o link (`https://seu-dominio/?sala=...`), ou abra o site e cole o código.
+- Controles: volume, tela cheia (ou duplo clique no vídeo) e *Sair*. No canto aparece resolução · FPS · Mbps · codec.
+
+**Configurações recomendadas:**
+
+| Uso | Qualidade | FPS | Priorizar | Codec |
+|---|---|---|---|---|
+| Jogo (CS2, Valorant…) | 1080p | 60 | Fluidez | H.264 |
+| Código, planilhas, slides | 1080p ou Original | 15–30 | Nitidez | H.264 ou VP9 |
+| Internet de upload fraca | 720p | 30 | conforme o uso | VP9 |
+
+**CS2 e outros jogos:**
+
+- Use **Tela cheia em janela** ou **Janela sem bordas**. Em tela cheia exclusiva, a captura pode sair preta (o mesmo acontece no Discord e no OBS).
+- A captura usa o mesmo recurso do sistema que o OBS e o Discord usam. Só lê a imagem da tela, não toca no jogo e não interage com o anti-cheat.
+- O H.264 usa o encoder da placa de vídeo (NVENC/AMF/QuickSync), então o impacto no FPS do jogo é pequeno.
+
+**Quanto de internet precisa (upload de quem transmite):**
+
+| Qualidade | Por espectador | 3 espectadores |
+|---|---|---|
+| 720p | ~2,5 Mbps | ~7,5 Mbps |
+| 1080p | ~5 Mbps | ~15 Mbps |
+| 1440p | ~8 Mbps | ~24 Mbps |
+
+Quando falta banda, o WebRTC reduz a qualidade sozinho: em *Fluidez* baixa a resolução, em *Nitidez* baixa o FPS.
+
+---
+
+## 7. Atualizar, logs e manutenção
+
+**Atualizar o servidor (opção A):**
+
+```bash
+cd ~/telashare && git pull     # ou rsync de novo
+docker build -f server/Dockerfile -t telashare .
+docker rm -f telashare
+# rode de novo o mesmo "docker run" do passo 4.2.2
+```
+
+**Atualizar o servidor (opção B):** `cd ~/telashare/deploy && docker compose up -d --build`
+
+> Atualizar o servidor encerra as transmissões em andamento (as salas ficam na memória).
+
+**Logs:**
+
+```bash
+docker logs -f telashare
+docker logs -f telashare-turn
+```
+
+**Mudou a interface (`ui/`)?** A página web vem embutida no servidor, então gere a imagem de novo. O app também precisa ser gerado de novo.
+
+---
+
+## 8. Problemas comuns
+
+| Sintoma | Causa provável | Solução |
+|---|---|---|
+| App: "Não foi possível conectar ao servidor" | domínio errado em `ui/config.js`, ou o proxy não repassa WebSocket | confira o domínio e gere o app de novo; no nginx, confira `Upgrade`/`Connection` |
+| Espectador fica em "Conectando…" e depois "Não deu para conectar direto…" | rede bloqueando conexão direta e o TURN não está funcionando | faça o teste do TURN (4.4); confira as portas 3478 e 49160–49200/UDP no firewall **e** no painel do provedor; confira se o `TURN_SECRET` é o mesmo nos dois containers |
+| "Código não encontrado" | sala encerrada, o app de quem transmite ficou mais de 2 min fechado, ou o servidor reiniciou | peça um código novo |
+| "Muitos códigos errados. Aguarde um minuto" | mais de 10 códigos errados em 1 minuto vindos do mesmo IP | aguarde 1 minuto |
+| Todos os espectadores contam como o mesmo IP no limite de tentativas | `TRUST_PROXY` desligado atrás do proxy, ou o nginx sem o `X-Forwarded-For` | `-e TRUST_PROXY=1` e o header do exemplo |
+| Vídeo preto ao transmitir um jogo | jogo em tela cheia exclusiva | use tela cheia em janela ou janela sem bordas |
+| Vídeo travando ou com resolução baixa | pouco upload para o número de espectadores | baixe a qualidade ou o FPS |
+| Aviso de WebRTC no topo do app (Linux) | WebKitGTK sem WebRTC | assista pelo link no navegador e transmita pelo Windows (veja 5.4) |
+| Sem som na transmissão | "Compartilhar áudio" desmarcado, ou o sistema não oferece áudio para a janela escolhida | marque antes de compartilhar; no Windows o áudio do sistema funciona ao compartilhar a **tela inteira** |
+
+---
+
+## 9. Limites e segurança
+
+- **Espectadores por sala:** até 10 no servidor. Na prática, o limite é o upload de quem transmite (veja a tabela da seção 6).
+- **Quem tem o código assiste.** O código é o único segredo de uma transmissão. Para dificultar adivinhar códigos, o servidor aceita no máximo **10 códigos errados por minuto por IP** e **5 salas criadas por minuto por IP**.
+- **Encerrar transmissão** invalida o código na hora. Use se o código vazou.
+- **Só o app que criou a sala consegue transmitir nela.** O segredo da sala fica só no app, e o site não tem a opção de transmitir.
+- **O servidor não vê o vídeo.** O WebRTC criptografa a mídia de ponta a ponta (DTLS-SRTP), mesmo quando ela passa pelo TURN.
+- **As credenciais TURN são temporárias** (12 h) e derivadas do `TURN_SECRET`, que nunca sai da VPS.
+- O TURN **não repassa para IPs privados** (`--denied-peer-ip`), para não virar uma porta para a rede interna da VPS.
+- Nada é gravado em disco: nem salas, nem nomes, nem vídeo.

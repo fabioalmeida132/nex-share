@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>TelaShare</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">TelaShare</span>
+    <nav class="tabs" id="tabs" role="tablist">
+      <button role="tab" id="tab-share" aria-controls="panel-share" aria-selected="true">Compartilhar</button>
+      <button role="tab" id="tab-watch" aria-controls="panel-watch" aria-selected="false">Assistir</button>
+    </nav>
+  </header>
+
+  <p id="unsupported" class="banner" role="alert" hidden></p>
+
+  <main>
+    <!-- Sharing -->
+    <section id="panel-share" role="tabpanel" aria-labelledby="tab-share" class="share">
+      <div class="stage">
+        <video id="preview" autoplay muted playsinline></video>
+        <div id="preview-empty" class="empty">Sua tela aparece aqui quando você começar a compartilhar.</div>
+      </div>
+
+      <aside class="side">
+        <div class="card">
+          <h2>Transmissão</h2>
+          <label>Qualidade
+            <select id="quality">
+              <option value="720">720p · 2,5 Mbps</option>
+              <option value="1080" selected>1080p · 5 Mbps</option>
+              <option value="1440">1440p · 8 Mbps</option>
+              <option value="source">Original · 12 Mbps</option>
+            </select>
+          </label>
+          <label>Taxa de quadros
+            <select id="fps">
+              <option value="15">15 FPS</option>
+              <option value="30" selected>30 FPS</option>
+              <option value="60">60 FPS</option>
+            </select>
+          </label>
+          <label>Priorizar
+            <select id="mode">
+              <option value="detail">Nitidez (texto, código, slides)</option>
+              <option value="motion">Fluidez (jogos, vídeos)</option>
+            </select>
+          </label>
+          <label>Codec
+            <select id="codec">
+              <option value="video/H264">H.264 (aceleração por hardware)</option>
+              <option value="video/VP9">VP9 (melhor qualidade, mais CPU)</option>
+              <option value="video/AV1">AV1 (melhor compressão, CPU alta)</option>
+              <option value="auto">Automático</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="audio"> Compartilhar áudio</label>
+          <button id="share-btn" class="btn primary">Compartilhar tela</button>
+          <button id="stop-btn" class="btn" hidden>Pausar</button>
+          <button id="end-btn" class="btn danger" hidden>Encerrar transmissão</button>
+          <p id="share-status" class="status" role="status"></p>
+        </div>
+
+        <div class="card" id="code-card" hidden>
+          <h2>Código da transmissão</h2>
+          <div class="code-row">
+            <code id="code">…</code>
+            <button id="copy-code-btn" class="btn" disabled>Copiar</button>
+          </div>
+          <div class="link-row">
+            <span id="room-link" class="link">…</span>
+            <button id="copy-link-btn" class="btn" disabled>Copiar link</button>
+          </div>
+          <p class="hint">Quem tiver este código assiste pelo app ou pelo site. Encerrar a transmissão invalida o código.</p>
+        </div>
+
+        <div class="card">
+          <h2>Assistindo <span id="viewer-count" class="badge">0</span></h2>
+          <ul id="viewers" class="viewers"><li class="muted">Ninguém ainda.</li></ul>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Watching -->
+    <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="watch" hidden>
+      <form id="join-form" class="card join">
+        <h2>Assistir uma transmissão</h2>
+        <label>Código ou link da sala
+          <input id="code-input" autocomplete="off" spellcheck="false" placeholder="ex.: K7P-2QX" required>
+        </label>
+        <label>Seu nome
+          <input id="name-input" maxlength="32" placeholder="Como vão te ver na lista">
+        </label>
+        <p id="join-error" class="status error" role="alert"></p>
+        <button class="btn primary">Assistir</button>
+      </form>
+
+      <div id="player" class="player" hidden>
+        <div class="player-video" id="player-video">
+          <video id="remote" autoplay playsinline></video>
+          <div id="watch-status" class="overlay">Conectando…</div>
+        </div>
+        <div class="controls">
+          <span class="live">AO VIVO</span>
+          <span id="stats" class="stats"></span>
+          <span class="grow"></span>
+          <label class="volume">Volume <input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
+          <button id="fullscreen-btn" class="btn">Tela cheia</button>
+          <button id="leave-btn" class="btn danger">Sair</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

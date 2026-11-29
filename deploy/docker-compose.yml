@@ -1,0 +1,64 @@
+# TelaShare na VPS: servidor (salas + página de assistir), Caddy (HTTPS automático) e coturn (TURN).
+# Uso: cp .env.example .env, preencha, e rode `docker compose up -d --build` nesta pasta.
+
+services:
+  telashare:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      TRUST_PROXY: "1" # only reachable through Caddy, which sets X-Forwarded-For
+      STUN_URLS: "stun:${DOMAIN}:3478"
+      TURN_URLS: "turn:${DOMAIN}:3478?transport=udp,turn:${DOMAIN}:3478?transport=tcp"
+      TURN_SECRET: "${TURN_SECRET:?defina TURN_SECRET no .env}"
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: "${DOMAIN:?defina DOMAIN no .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - telashare
+
+  coturn:
+    image: coturn/coturn:4
+    restart: unless-stopped
+    network_mode: host # TURN relays media on a UDP port range; host networking avoids NAT trouble
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${DOMAIN}
+      - --external-ip=${PUBLIC_IP:?defina PUBLIC_IP no .env}
+      - --fingerprint
+      - --no-cli
+      - --no-multicast-peers
+      - --no-tls
+      - --no-dtls
+      # Never relay into private networks (would expose the VPS's internal services).
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+
+volumes:
+  caddy_data:
+  caddy_config:
