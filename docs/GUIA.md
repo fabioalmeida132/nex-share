@@ -359,12 +359,17 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 **Transmitir (app → aba *Compartilhar*):**
 
-1. Escolha a **Tela** (monitor), a **Qualidade** e a **Taxa de quadros**, e se quer **compartilhar o som do PC**.
+1. Escolha a **Tela** (monitor), a **Qualidade**, a **Taxa de quadros**, se quer **compartilhar o som do PC** e, se quiser narrar, o **Microfone** ("Nenhum" por padrão).
 2. Clique em **Compartilhar tela**. Não aparece seletor do navegador: a captura começa direto no monitor escolhido.
 3. Copie o **código** ou o **link** e envie.
-4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · com/sem som.
+4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · o que vai no áudio (*som do PC + microfone*, *som do PC*, *microfone* ou *sem som*) · prioridade de GPU.
 
-O som enviado é **tudo o que toca no PC** (jogo, música, a call do Discord). Para os espectadores não ouvirem a call, mude a saída do Discord para outro dispositivo.
+**Áudio:**
+
+- **Som do PC** é **tudo o que toca no PC** (jogo, música, a call do Discord). Para os espectadores não ouvirem a call, mude a saída do Discord para outro dispositivo.
+- **Microfone** é misturado ao som do PC no próprio app (no Linux, pelo FFmpeg). A lista mostra os microfones conectados quando o app abriu; o padrão do Windows aparece marcado como *(padrão)*. Conectou um microfone depois? Reabra o app.
+- As fontes de áudio ficam travadas durante a transmissão. Para trocar, clique em **Pausar**, mude e compartilhe de novo (o código continua o mesmo).
+- Se você usa o mesmo microfone numa call do Discord, os espectadores também ouvem a call (pelo som do PC). O microfone em si não ecoa: o app não toca o microfone de volta.
 
 **Assistir:**
 

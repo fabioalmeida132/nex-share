@@ -6,6 +6,7 @@ mod ffmpeg;
 #[cfg(windows)]
 mod loopback;
 mod screens;
+mod mixer;
 mod stream;
 
 use std::collections::HashMap;
@@ -47,7 +48,18 @@ pub struct ShareOptions {
     pub screen: u32,
     pub quality: String,
     pub fps: u32,
+    /// Everything the PC plays.
     pub audio: bool,
+    /// Microphone to mix in (id from `Sharing::microphones`).
+    #[serde(default)]
+    pub mic: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
+    pub default: bool,
 }
 
 impl ShareOptions {
@@ -96,7 +108,8 @@ struct Stats {
     fps: f64,
     kbps: f64,
     encoder: &'static str,
-    audio: bool,
+    /// What the audio track carries, e.g. "som do PC + microfone".
+    sound: &'static str,
     /// Windows: whether the capture got high GPU priority.
     gpu_priority: Option<&'static str>,
 }
@@ -117,6 +130,13 @@ impl Sharing {
         // TLS for the wss:// signaling connection (ring: no C toolchain surprises on Windows).
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self { inner: Arc::new(Mutex::new(Inner { listener, server_url: server_url.into(), session: None, status: None })) }
+    }
+
+    pub fn microphones(&self) -> Result<Vec<Microphone>, String> {
+        #[cfg(windows)]
+        return loopback::microphones();
+        #[cfg(not(windows))]
+        ffmpeg::microphones()
     }
 
     pub fn screens(&self) -> Result<Vec<Screen>, String> {
@@ -162,8 +182,9 @@ impl Sharing {
         let mut inner = self.inner.lock().unwrap();
         let Some(session) = inner.session.as_mut() else { return };
         let Some(stats) = session.capture.as_ref().map(|c| c.stats.clone()) else { return };
-        let audio = session.options.as_ref().is_some_and(|o| o.audio);
-        session.options = Some(ShareOptions { audio, ..options });
+        // Audio sources can't change while live (the UI locks them).
+        let (audio, mic) = session.options.as_ref().map(|o| (o.audio, o.mic.clone())).unwrap_or_default();
+        session.options = Some(ShareOptions { audio, mic, ..options });
         let video = spawn_video(&self.inner, session, stats);
         if let Some(capture) = session.capture.as_mut() {
             std::mem::replace(&mut capture.video, video).abort();
@@ -369,7 +390,8 @@ fn start_capture(inner: &Arc<Mutex<Inner>>, session: &mut Session) {
     let options = session.options.clone().expect("options set");
     let stats = Arc::new(Mutex::new(None));
     let video = spawn_video(inner, session, stats.clone());
-    let audio = options.audio.then(|| spawn_audio(inner, session.audio.clone()));
+    let sources = ffmpeg::AudioSources { pc_sound: options.audio, mic: options.mic.clone() };
+    let audio = (sources.pc_sound || sources.mic.is_some()).then(|| spawn_audio(inner, session.audio.clone(), sources));
     session.capture = Some(Capture { video, audio, stats });
 }
 
@@ -398,14 +420,14 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
                 let elapsed = window.0.elapsed().as_secs_f64();
                 if elapsed >= 1.0 {
                     let guard = inner.lock().unwrap();
-                    let audio = guard.session.as_ref().and_then(|s| s.capture.as_ref()).is_some_and(|c| c.audio.is_some());
+                    let sound = guard.session.as_ref().map_or("sem som", sound_label);
                     *stats.lock().unwrap() = Some(Stats {
                         width,
                         height,
                         fps: window.1 as f64 / elapsed,
                         kbps: window.2 as f64 * 8.0 / elapsed / 1000.0,
                         encoder,
-                        audio,
+                        sound,
                         gpu_priority: gpu_priority_label(),
                     });
                     guard.emit();
@@ -426,11 +448,22 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
     })
 }
 
-fn spawn_audio(inner: &Arc<Mutex<Inner>>, track: Arc<TrackLocalStaticSample>) -> JoinHandle<()> {
+fn sound_label(session: &Session) -> &'static str {
+    let capturing = session.capture.as_ref().is_some_and(|c| c.audio.is_some());
+    let (pc, mic) = session.options.as_ref().map_or((false, false), |o| (o.audio, o.mic.is_some()));
+    match (capturing, pc, mic) {
+        (true, true, true) => "som do PC + microfone",
+        (true, true, false) => "som do PC",
+        (true, false, true) => "microfone",
+        _ => "sem som",
+    }
+}
+
+fn spawn_audio(inner: &Arc<Mutex<Inner>>, track: Arc<TrackLocalStaticSample>, sources: ffmpeg::AudioSources) -> JoinHandle<()> {
     let inner = inner.clone();
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(50);
-        let capture = ffmpeg::run_audio(tx);
+        let capture = ffmpeg::run_audio(sources, tx);
         let send = async {
             while let Some(packet) = rx.recv().await {
                 let sample = Sample { data: packet.into(), duration: Duration::from_millis(20), ..Default::default() };

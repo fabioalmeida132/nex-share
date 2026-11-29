@@ -22,11 +22,15 @@ export async function initShare() {
     quality: $('quality').value,
     fps: Number($('fps').value),
     audio: $('audio').checked,
+    mic: $('mic').value || null,
   });
 
   function saveSettings() {
     const o = options();
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ quality: o.quality, fps: o.fps, audio: o.audio, screen: o.screen }));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ quality: o.quality, fps: o.fps, audio: o.audio, screen: o.screen, mic: o.mic }),
+    );
   }
 
   async function call(cmd, args) {
@@ -57,6 +61,25 @@ export async function initShare() {
     }
   }
 
+  async function loadMics() {
+    try {
+      const mics = await invoke('share_mics');
+      $('mic').replaceChildren(
+        Object.assign(document.createElement('option'), { value: '', textContent: 'Nenhum' }),
+        ...mics.map((m) =>
+          Object.assign(document.createElement('option'), {
+            value: m.id,
+            textContent: m.default ? `${m.name} (padrão)` : m.name,
+          }),
+        ),
+      );
+      // Keep the last choice only if that microphone is still connected.
+      if (saved.mic && mics.some((m) => m.id === saved.mic)) $('mic').value = saved.mic;
+    } catch (err) {
+      console.warn('[TelaShare] microfones:', err);
+    }
+  }
+
   function render() {
     const { room, live, viewers, stats, status } = state;
     $('share-btn').hidden = live;
@@ -65,6 +88,7 @@ export async function initShare() {
     $('end-btn').hidden = !room;
     $('screen').disabled = live;
     $('audio').disabled = live;
+    $('mic').disabled = live; // audio sources are fixed while live
 
     if (status) setStatus(statusEl, status.text, status.kind);
     else if (live) setStatus(statusEl, room ? 'Ao vivo' : 'Criando a transmissão…', room ? 'live' : '');
@@ -83,7 +107,7 @@ export async function initShare() {
           `${Math.round(stats.fps)} fps`,
           `${(stats.kbps / 1000).toFixed(1).replace('.', ',')} Mbps`,
           stats.encoder,
-          stats.audio ? 'com som' : 'sem som',
+          stats.sound,
           stats.gpu_priority,
         ]
           .filter(Boolean)
@@ -143,6 +167,7 @@ export async function initShare() {
   }
   $('audio').addEventListener('change', saveSettings);
   $('screen').addEventListener('change', saveSettings);
+  $('mic').addEventListener('change', saveSettings);
   $('copy-code-btn').addEventListener('click', copy('copy-code-btn', 'code', () => formatCode(state.room.code)));
   $('copy-link-btn').addEventListener('click', copy('copy-link-btn', 'room-link', () => roomLink(state.room.code)));
 
@@ -151,7 +176,7 @@ export async function initShare() {
     render();
   });
   render();
-  await loadScreens();
+  await Promise.all([loadScreens(), loadMics()]);
   state = await invoke('share_state').catch(() => state);
   render();
 }

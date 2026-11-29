@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, State};
-use tela_native::{Screen, ShareOptions, ShareState, Sharing};
+use tela_native::{Microphone, Screen, ShareOptions, ShareState, Sharing};
 
 /// Validated by build.rs (no quotes or backslashes), so `{:?}` yields a valid JS string literal.
 const SERVER_URL: &str = env!("TELASHARE_SERVER");
@@ -14,6 +14,11 @@ const SERVER_URL: &str = env!("TELASHARE_SERVER");
 #[tauri::command]
 async fn share_screens(sharing: State<'_, Sharing>) -> Result<Vec<Screen>, String> {
     sharing.screens()
+}
+
+#[tauri::command]
+async fn share_mics(sharing: State<'_, Sharing>) -> Result<Vec<Microphone>, String> {
+    sharing.microphones()
 }
 
 #[tauri::command]
@@ -66,6 +71,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             share_screens,
+            share_mics,
             share_state,
             share_start,
             share_update,

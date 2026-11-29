@@ -160,20 +160,68 @@ fn video_command(o: &VideoOptions, gpu: bool) -> Command {
     cmd
 }
 
-fn audio_command() -> Command {
+/// What goes into the audio track.
+#[derive(Clone, Debug, Default)]
+pub struct AudioSources {
+    /// Everything the PC plays (loopback of the default output).
+    pub pc_sound: bool,
+    /// Microphone id (Windows: WASAPI endpoint id; Linux: PulseAudio/PipeWire source name).
+    pub mic: Option<String>,
+}
+
+/// Windows mixes in the app (see `loopback`) and pipes one stream in; Linux lets FFmpeg read
+/// and mix the PulseAudio sources.
+fn audio_command(sources: &AudioSources) -> Command {
     let mut cmd = command();
+    let mut inputs = 0;
     if test_source() {
-        cmd.args(["-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-ac", "2"]);
+        for (on, freq) in [(sources.pc_sound, 440), (sources.mic.is_some(), 880)] {
+            if on {
+                cmd.args(["-re", "-f", "lavfi", "-i", &format!("sine=frequency={freq}:sample_rate=48000")]);
+                inputs += 1;
+            }
+        }
     } else if cfg!(windows) {
         cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
+        inputs = 1;
     } else {
-        cmd.args(["-f", "pulse", "-i", "@DEFAULT_MONITOR@"]);
+        if sources.pc_sound {
+            cmd.args(["-f", "pulse", "-i", "@DEFAULT_MONITOR@"]);
+            inputs += 1;
+        }
+        if let Some(mic) = &sources.mic {
+            cmd.args(["-f", "pulse", "-i", mic]);
+            inputs += 1;
+        }
+    }
+    if inputs > 1 {
+        cmd.args(["-filter_complex", &format!("amix=inputs={inputs}:duration=longest:normalize=0")]);
     }
     cmd.args([
-        "-vn", "-c:a", "libopus", "-b:a", "128k", "-application", "lowdelay", "-frame_duration", "20",
-        "-page_duration", "20000", "-flush_packets", "1", "-f", "ogg", "pipe:1",
+        "-vn", "-ac", "2", "-ar", "48000", "-c:a", "libopus", "-b:a", "128k", "-application", "lowdelay",
+        "-frame_duration", "20", "-page_duration", "20000", "-flush_packets", "1", "-f", "ogg", "pipe:1",
     ]);
     cmd
+}
+
+/// Linux microphones: PulseAudio/PipeWire sources, minus the output monitors.
+#[cfg(not(windows))]
+pub fn microphones() -> Result<Vec<crate::Microphone>, String> {
+    let out = std::process::Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+        .map_err(|_| "Não encontrei o pactl (PulseAudio/PipeWire) para listar microfones.".to_string())?;
+    let default = std::process::Command::new("pactl")
+        .arg("get-default-source")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .filter(|name| !name.ends_with(".monitor"))
+        .map(|name| crate::Microphone { id: name.to_string(), name: name.to_string(), default: name == default })
+        .collect())
 }
 
 /// Spawns with stdout piped; stderr goes to a background reader that keeps the last line.
@@ -250,14 +298,14 @@ async fn run_video_once(o: &VideoOptions, tx: &mpsc::Sender<AccessUnit>, gpu: bo
     }
 }
 
-pub async fn run_audio(tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
-    let use_loopback = cfg!(windows) && !test_source();
-    let stdin = if use_loopback { Stdio::piped() } else { Stdio::null() };
-    let (mut child, errors) = spawn(audio_command(), stdin)?;
+pub async fn run_audio(sources: AudioSources, tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
+    let use_wasapi = cfg!(windows) && !test_source();
+    let stdin = if use_wasapi { Stdio::piped() } else { Stdio::null() };
+    let (mut child, errors) = spawn(audio_command(&sources), stdin)?;
 
     #[cfg(windows)]
     let _feeder = match child.stdin.take() {
-        Some(stdin) => Some(super::loopback::feed(stdin)?),
+        Some(stdin) => Some(crate::loopback::feed(stdin, sources.pc_sound, sources.mic.clone())?),
         None => None,
     };
 
