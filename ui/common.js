@@ -16,7 +16,7 @@ export function codeFromInput(raw) {
 
 export const formatCode = (code) => `${code.slice(0, 3)}-${code.slice(3)}`;
 
-/** WebSocket to the TelaShare server. Messages are handled one at a time, in order. */
+/** WebSocket to the NexShare server. Messages are handled one at a time, in order. */
 export function connect(url, hello, { onMessage, onClose }) {
   const ws = new WebSocket(url);
   let queue = Promise.resolve();
@@ -28,7 +28,7 @@ export function connect(url, hello, { onMessage, onClose }) {
     } catch {
       return;
     }
-    queue = queue.then(() => onMessage(msg)).catch((err) => console.error('[TelaShare]', err));
+    queue = queue.then(() => onMessage(msg)).catch((err) => console.error('[NexShare]', err));
   };
   ws.onclose = () => onClose();
   return {

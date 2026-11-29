@@ -1,5 +1,5 @@
 //! Native screen sharing: FFmpeg capture + hardware H.264 (and Opus audio), sent with WebRTC
-//! (webrtc-rs) to every viewer. Signaling uses the same TelaShare server protocol as the
+//! (webrtc-rs) to every viewer. Signaling uses the same NexShare server protocol as the
 //! viewers' pages, so the web page and the app's watch tab are unchanged.
 
 mod ffmpeg;
@@ -34,6 +34,7 @@ use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 use webrtc::track::track_local::TrackLocal;
 
+pub use ffmpeg::{CamPosition, CamShape, CamSize, Webcam, WebcamDevice};
 pub use screens::{AppWindow, Screen};
 
 /// Receives every state change (the app forwards it to the UI).
@@ -54,20 +55,27 @@ pub struct ShareOptions {
     /// Which part of the PC's sound to send.
     #[serde(default)]
     pub pc_audio: PcAudio,
+    /// Window whose application is heard, for `PcAudio::Window`.
+    #[serde(default)]
+    pub audio_window: Option<u64>,
     /// Microphone to mix in (id from `Sharing::microphones`).
     #[serde(default)]
     pub mic: Option<String>,
+    /// Webcam picture-in-picture (corner, shape, size).
+    #[serde(default)]
+    pub webcam: Option<Webcam>,
 }
 
 /// PC sound choice, as offered in the UI.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PcAudio {
-    /// Everything except Discord, so people in the call don't hear themselves twice.
-    #[default]
-    NoDiscord,
     /// Only the shared window's application (falls back to everything for a monitor).
+    /// Other apps (Discord included) stay out, so nobody in a call hears themselves twice.
+    #[default]
     App,
+    /// Only the application of `audio_window` (e.g. Spotify while sharing a monitor).
+    Window,
     All,
     None,
 }
@@ -125,7 +133,7 @@ struct Stats {
     fps: f64,
     kbps: f64,
     encoder: &'static str,
-    /// What the audio track carries, e.g. "som do PC sem o Discord + microfone".
+    /// What the audio track carries, e.g. "som do aplicativo + microfone".
     sound: String,
     /// Windows: whether the capture got high GPU priority.
     gpu_priority: Option<&'static str>,
@@ -147,6 +155,10 @@ impl Sharing {
         // TLS for the wss:// signaling connection (ring: no C toolchain surprises on Windows).
         let _ = rustls::crypto::ring::default_provider().install_default();
         Self { inner: Arc::new(Mutex::new(Inner { listener, server_url: server_url.into(), session: None, status: None })) }
+    }
+
+    pub async fn webcams(&self) -> Result<Vec<WebcamDevice>, String> {
+        ffmpeg::webcams().await
     }
 
     pub fn microphones(&self) -> Result<Vec<Microphone>, String> {
@@ -202,8 +214,9 @@ impl Sharing {
         let Some(session) = inner.session.as_mut() else { return };
         let Some(stats) = session.capture.as_ref().map(|c| c.stats.clone()) else { return };
         // Audio choices can't change while live (the UI locks them)…
-        let (pc_audio, mic) = session.options.as_ref().map(|o| (o.pc_audio, o.mic.clone())).unwrap_or_default();
-        session.options = Some(ShareOptions { pc_audio, mic, ..options });
+        let (pc_audio, audio_window, mic) =
+            session.options.as_ref().map(|o| (o.pc_audio, o.audio_window, o.mic.clone())).unwrap_or_default();
+        session.options = Some(ShareOptions { pc_audio, audio_window, mic, ..options });
         session.screen_size = size;
         let video = spawn_video(&self.inner, session, stats);
         // …but "only the shared app" follows the newly chosen window.
@@ -338,7 +351,7 @@ impl Session {
                 rtcp_feedback: vec![],
             },
             "video".to_owned(),
-            "telashare".to_owned(),
+            "nexshare".to_owned(),
         ));
         let audio = Arc::new(TrackLocalStaticSample::new(
             RTCRtpCodecCapability {
@@ -349,7 +362,7 @@ impl Session {
                 rtcp_feedback: vec![],
             },
             "audio".to_owned(),
-            "telashare".to_owned(),
+            "nexshare".to_owned(),
         ));
         Ok(Self {
             api: Arc::new(api),
@@ -417,6 +430,9 @@ fn session_video_options(session: &Session) -> ffmpeg::VideoOptions {
         fps: options.fps(),
         kbps,
         encoder: session.encoder.expect("encoder probed"),
+        webcam: options.webcam.clone(),
+        // Final height (to size the webcam): the source's, capped by the chosen quality.
+        out_height: session.screen_size.map_or(0, |(_, h)| h.min(max_height) & !1),
     }
 }
 
@@ -434,25 +450,25 @@ fn spawn_audio_if_any(inner: &Arc<Mutex<Inner>>, session: &Session, sources: ffm
     (sources.pc.on() || sources.mic.is_some()).then(|| spawn_audio(inner, session.audio.clone(), sources))
 }
 
-/// Turns the UI choice into concrete capture targets (finding Discord's or the window's
+/// Turns the UI choice into concrete capture targets (the chosen window's
 /// process) and a description for the stats line.
 fn resolve_audio(options: &ShareOptions) -> (ffmpeg::AudioSources, String) {
     use ffmpeg::PcSound;
     #[cfg(windows)]
-    let (discord, window_app) = (loopback::discord_pid, |w: u64| loopback::window_pid(w));
+    let window_app = |w: u64| loopback::window_pid(w);
     #[cfg(not(windows))]
-    let (discord, window_app) = (|| None::<u32>, |_: u64| None::<u32>);
+    let window_app = |_: u64| None::<u32>;
 
     let (pc, pc_label) = match options.pc_audio {
         PcAudio::None => (PcSound::Off, None),
         PcAudio::All => (PcSound::All, Some("som do PC")),
-        PcAudio::NoDiscord => match discord() {
-            Some(pid) => (PcSound::Except(pid), Some("som do PC sem o Discord")),
-            None => (PcSound::All, Some("som do PC")), // Discord isn't running: nothing to exclude
-        },
         PcAudio::App => match options.window.and_then(window_app) {
             Some(pid) => (PcSound::Only(pid), Some("som do aplicativo")),
             None => (PcSound::All, Some("som do PC")), // sharing a monitor: no single app
+        },
+        PcAudio::Window => match options.audio_window.and_then(window_app) {
+            Some(pid) => (PcSound::Only(pid), Some("som do aplicativo")),
+            None => (PcSound::All, Some("som do PC")), // window closed (or Linux)
         },
     };
     let label = match (pc_label, options.mic.is_some()) {
@@ -479,7 +495,14 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
     let inner = inner.clone();
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::channel::<stream::AccessUnit>(8);
-        let capture = ffmpeg::run_video(o, tx);
+        let warn_inner = inner.clone();
+        let capture = ffmpeg::run_video(o, tx, move |warning| {
+            let mut guard = warn_inner.lock().unwrap();
+            if let Some(session) = guard.session.as_mut() {
+                session.status = Some(StatusInfo { kind: "warn", text: warning });
+            }
+            guard.emit();
+        });
         let send = async {
             let mut window = (Instant::now(), 0u32, 0usize);
             let mut last: Option<Instant> = None;
@@ -779,7 +802,7 @@ async fn handle_server_message(inner: &Arc<Mutex<Inner>>, msg: Value) {
                 if let Some(sdp) = data["description"]["sdp"].as_str() {
                     if let Ok(answer) = RTCSessionDescription::answer(sdp.to_owned()) {
                         if let Err(err) = pc.set_remote_description(answer).await {
-                            eprintln!("[telashare] answer inválida: {err}");
+                            eprintln!("[nexshare] answer inválida: {err}");
                         }
                     }
                 }
@@ -809,7 +832,7 @@ async fn handle_server_message(inner: &Arc<Mutex<Inner>>, msg: Value) {
 fn spawn_offer(inner: Arc<Mutex<Inner>>, id: u64) {
     tokio::spawn(async move {
         if let Err(err) = offer(&inner, id).await {
-            eprintln!("[telashare] não consegui conectar ao espectador {id}: {err}");
+            eprintln!("[nexshare] não consegui conectar ao espectador {id}: {err}");
         }
     });
 }

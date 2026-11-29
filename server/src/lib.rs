@@ -1,4 +1,4 @@
-//! TelaShare server (runs on the VPS).
+//! NexShare server (runs on the VPS).
 //!
 //! The sharer's app creates a room and gets a short code; viewers join with that code.
 //! The server only relays WebRTC signaling and hands out short-lived TURN credentials:
@@ -43,14 +43,17 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_FAILED_JOINS: u32 = 10;
 const MAX_ROOMS_CREATED: u32 = 5;
 
-const UI_FILES: &[(&str, &str, &str)] = &[
-    ("index.html", "text/html; charset=utf-8", include_str!("../../ui/index.html")),
-    ("style.css", "text/css; charset=utf-8", include_str!("../../ui/style.css")),
-    ("app.js", "text/javascript; charset=utf-8", include_str!("../../ui/app.js")),
-    ("common.js", "text/javascript; charset=utf-8", include_str!("../../ui/common.js")),
-    ("config.js", "text/javascript; charset=utf-8", include_str!("../../ui/config.js")),
-    ("share.js", "text/javascript; charset=utf-8", include_str!("../../ui/share.js")),
-    ("watch.js", "text/javascript; charset=utf-8", include_str!("../../ui/watch.js")),
+const UI_FILES: &[(&str, &str, &[u8])] = &[
+    ("index.html", "text/html; charset=utf-8", include_bytes!("../../ui/index.html")),
+    ("style.css", "text/css; charset=utf-8", include_bytes!("../../ui/style.css")),
+    ("boot.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/boot.js")),
+    ("app.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/app.js")),
+    ("common.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/common.js")),
+    ("config.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/config.js")),
+    ("share.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/share.js")),
+    ("watch.js", "text/javascript; charset=utf-8", include_bytes!("../../ui/watch.js")),
+    ("logo.svg", "image/svg+xml", include_bytes!("../../ui/logo.svg")),
+    ("fonts/outfit.woff2", "font/woff2", include_bytes!("../../ui/fonts/outfit.woff2")),
 ];
 
 pub struct Config {
@@ -131,7 +134,7 @@ pub async fn serve(listener: tokio::net::TcpListener, config: Config) -> std::io
     let app = Router::new()
         .route("/", get(|| ui_file(Path("index.html".to_string()))))
         .route("/ws", get(ws_upgrade))
-        .route("/:file", get(ui_file))
+        .route("/*file", get(ui_file))
         .with_state(state);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }

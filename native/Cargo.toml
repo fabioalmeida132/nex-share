@@ -2,7 +2,7 @@
 name = "tela-native"
 version = "0.1.0"
 edition = "2021"
-description = "Transmissão nativa do TelaShare: captura + H.264 por hardware (FFmpeg) + WebRTC"
+description = "Transmissão nativa do NexShare: captura + H.264 por hardware (FFmpeg) + WebRTC"
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -15,4 +15,4 @@ webrtc = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Diagnostics_ToolHelp"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }

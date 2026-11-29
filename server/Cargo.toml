@@ -2,7 +2,7 @@
 name = "tela-server"
 version = "0.1.0"
 edition = "2021"
-description = "Servidor do TelaShare: salas por código, sinalização WebRTC e credenciais TURN"
+description = "Servidor do NexShare: salas por código, sinalização WebRTC e credenciais TURN"
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

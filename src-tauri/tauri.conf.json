@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TelaShare",
+  "productName": "NexShare",
   "version": "0.1.0",
-  "identifier": "app.telashare.desktop",
+  "identifier": "app.nexshare.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -13,11 +13,13 @@
         "label": "main",
         "create": false,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
-        "title": "TelaShare",
-        "width": 1180,
-        "height": 760,
-        "minWidth": 860,
-        "minHeight": 560
+        "title": "NexShare",
+        "backgroundColor": "#08090a",
+        "center": true,
+        "width": 1280,
+        "height": 820,
+        "minWidth": 980,
+        "minHeight": 640
       }
     ],
     "security": {

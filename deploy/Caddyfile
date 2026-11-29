@@ -1,4 +1,4 @@
 {$DOMAIN} {
 	encode gzip
-	reverse_proxy telashare:8080
+	reverse_proxy nexshare:8080
 }

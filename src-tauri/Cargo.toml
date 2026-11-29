@@ -1,5 +1,5 @@
 [package]
-name = "telashare"
+name = "nexshare"
 version = "0.1.0"
 description = "Compartilhamento de tela por código"
 edition = "2021"

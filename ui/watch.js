@@ -1,7 +1,7 @@
 import { $, codeFromInput, connect, formatCode, setStatus } from './common.js';
 import { IS_APP, SERVER_URL } from './config.js';
 
-const NAME_KEY = 'telashare:name';
+const NAME_KEY = 'nexshare:name';
 
 export function initWatch() {
   const video = $('remote');
@@ -200,6 +200,17 @@ export function initWatch() {
   });
   $('unmute-btn').addEventListener('click', unmute);
   video.addEventListener('click', () => video.muted && unmute());
+
+  // Controls fade out after a moment without mouse movement (kept while sound needs a click).
+  const playerBox = $('player-video');
+  let idleTimer = null;
+  const wake = () => {
+    playerBox.classList.remove('idle');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => $('unmute-btn').hidden && playerBox.classList.add('idle'), 2500);
+  };
+  playerBox.addEventListener('mousemove', wake);
+  playerBox.addEventListener('mouseleave', () => $('unmute-btn').hidden && playerBox.classList.add('idle'));
 
   // Opening a room link on the website joins right away.
   const linkedCode = !IS_APP && codeFromInput(new URLSearchParams(location.search).get('sala') ?? '');

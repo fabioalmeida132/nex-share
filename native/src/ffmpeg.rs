@@ -1,7 +1,7 @@
 //! FFmpeg processes: screen capture + hardware H.264 encoding, and system audio to Opus.
 //!
 //! Windows uses the bundled ffmpeg.exe (next to the app's exe); Linux uses the system ffmpeg.
-//! `TELASHARE_FFMPEG` overrides the path (handy for tests).
+//! `NEXSHARE_FFMPEG` overrides the path (handy for tests).
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -74,7 +74,7 @@ const CANDIDATES: &[Encoder] = &[Encoder::Nvenc, Encoder::Amf, Encoder::Qsv, Enc
 const CANDIDATES: &[Encoder] = &[Encoder::Nvenc, Encoder::X264];
 
 pub fn ffmpeg_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("TELASHARE_FFMPEG") {
+    if let Some(path) = std::env::var_os("NEXSHARE_FFMPEG") {
         return path.into();
     }
     #[cfg(windows)]
@@ -127,45 +127,222 @@ pub struct VideoOptions {
     pub fps: u32,
     pub kbps: u32,
     pub encoder: Encoder,
+    /// Webcam picture-in-picture over the screen, Twitch-style.
+    pub webcam: Option<Webcam>,
+    /// Expected output height (to size the webcam); 0 when unknown.
+    pub out_height: u32,
 }
 
-/// `TELASHARE_TEST_SOURCE=1` replaces the screen and sound with FFmpeg's test pattern and tone.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Webcam {
+    /// Device id from `webcams()`.
+    pub device: String,
+    #[serde(default)]
+    pub position: CamPosition,
+    #[serde(default)]
+    pub shape: CamShape,
+    #[serde(default)]
+    pub size: CamSize,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CamPosition {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CamShape {
+    Square,
+    #[default]
+    Rounded,
+    Circle,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CamSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct WebcamDevice {
+    pub id: String,
+    pub name: String,
+}
+
+impl Webcam {
+    /// Filter chain for the camera input: square crop, mask, sized relative to the output.
+    fn chain(&self, input: usize, out_height: u32) -> (String, String) {
+        let fraction = match self.size {
+            CamSize::Small => 0.18,
+            CamSize::Medium => 0.25,
+            CamSize::Large => 0.33,
+        };
+        let side = ((out_height as f64 * fraction) as u32).max(64) & !1;
+        let margin = ((out_height as f64 * 0.025) as u32).max(8);
+        // Alpha masks with a 1 px soft edge. RGBA keeps the mask exact (YUV chroma is subsampled).
+        let mask = match self.shape {
+            CamShape::Square => None,
+            CamShape::Circle => Some("255*clip(W/2-hypot(X-W/2+0.5\\,Y-H/2+0.5)+0.5\\,0\\,1)".to_string()),
+            CamShape::Rounded => {
+                let r = side as f64 * 0.18;
+                Some(format!(
+                    "255*clip({r}-hypot(max(0\\,abs(X-W/2+0.5)-(W/2-{r}))\\,max(0\\,abs(Y-H/2+0.5)-(H/2-{r})))+0.5\\,0\\,1)"
+                ))
+            }
+        };
+        let masked = match mask {
+            Some(a) => format!(",format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='{a}'"),
+            None => String::new(),
+        };
+        let cam = format!(
+            "[{input}:v]scale={side}:{side}:force_original_aspect_ratio=increase,crop={side}:{side}{masked},{TIMESTAMPS}[cam]"
+        );
+        let (x, y) = match self.position {
+            CamPosition::TopLeft => (format!("{margin}"), format!("{margin}")),
+            CamPosition::TopRight => (format!("main_w-overlay_w-{margin}"), format!("{margin}")),
+            CamPosition::BottomLeft => (format!("{margin}"), format!("main_h-overlay_h-{margin}")),
+            CamPosition::BottomRight => (format!("main_w-overlay_w-{margin}"), format!("main_h-overlay_h-{margin}")),
+        };
+        let overlay = format!("[bg][cam]overlay=x={x}:y={y}:format=yuv420:eof_action=repeat");
+        (cam, overlay)
+    }
+
+    fn input_args(&self) -> Vec<String> {
+        if test_source() {
+            return ["-re", "-f", "lavfi", "-i", "testsrc=size=640x480:rate=30"].map(String::from).to_vec();
+        }
+        let mut args: Vec<String> = ["-thread_queue_size", "64"].map(String::from).to_vec();
+        if cfg!(windows) {
+            args.extend(["-f", "dshow", "-rtbufsize", "128M", "-i"].map(String::from));
+            args.push(format!("video={}", self.device));
+        } else {
+            args.extend(["-f", "v4l2", "-i"].map(String::from));
+            args.push(self.device.clone());
+        }
+        args
+    }
+}
+
+/// Both branches get wall-clock timestamps so the overlay pairs frames by arrival time even
+/// when the camera starts a second after the screen capture.
+const TIMESTAMPS: &str = "setpts=(RTCTIME-RTCSTART)/(TB*1000000)";
+
+/// Cameras: DirectShow devices on Windows (listed by FFmpeg), V4L2 on Linux.
+pub async fn webcams() -> Result<Vec<WebcamDevice>, String> {
+    if test_source() {
+        return Ok(vec![WebcamDevice { id: "test".into(), name: "Câmera de teste".into() }]);
+    }
+    if cfg!(windows) {
+        let out = command()
+            .args(["-loglevel", "info", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("Não foi possível listar as câmeras: {e}"))?;
+        Ok(parse_dshow_cameras(&String::from_utf8_lossy(&out.stderr)))
+    } else {
+        Ok(v4l2_cameras())
+    }
+}
+
+/// `"Name" (video)` lines followed by `Alternative name "@device_pnp_…"` (a unique id
+/// that survives two cameras with the same name).
+fn parse_dshow_cameras(log: &str) -> Vec<WebcamDevice> {
+    let quoted = |line: &str| {
+        let start = line.find('"')? + 1;
+        let end = line.rfind('"')?;
+        (end > start).then(|| line[start..end].to_string())
+    };
+    let mut cams: Vec<WebcamDevice> = Vec::new();
+    for line in log.lines() {
+        if line.contains("Alternative name") {
+            if let (Some(last), Some(alt)) = (cams.last_mut(), quoted(line)) {
+                if last.id == last.name {
+                    last.id = alt;
+                }
+            }
+        } else if line.trim_end().ends_with("(video)") {
+            if let Some(name) = quoted(line) {
+                cams.push(WebcamDevice { id: name.clone(), name });
+            }
+        }
+    }
+    cams
+}
+
+fn v4l2_cameras() -> Vec<WebcamDevice> {
+    let Ok(entries) = std::fs::read_dir("/sys/class/video4linux") else { return Vec::new() };
+    let mut cams: Vec<WebcamDevice> = entries
+        .flatten()
+        .filter(|e| std::fs::read_to_string(e.path().join("index")).is_ok_and(|i| i.trim() == "0"))
+        .map(|e| {
+            let node = e.file_name().to_string_lossy().to_string();
+            let name = std::fs::read_to_string(e.path().join("name")).unwrap_or_else(|_| node.clone());
+            WebcamDevice { id: format!("/dev/{node}"), name: name.trim().to_string() }
+        })
+        .collect();
+    cams.sort_by(|a, b| a.id.cmp(&b.id));
+    cams
+}
+
+/// `NEXSHARE_TEST_SOURCE=1` replaces the screen and sound with FFmpeg's test pattern and tone.
 fn test_source() -> bool {
-    std::env::var("TELASHARE_TEST_SOURCE").is_ok_and(|v| v == "1")
+    std::env::var("NEXSHARE_TEST_SOURCE").is_ok_and(|v| v == "1")
 }
 
 /// `gpu`: keep frames on the GPU end to end (Windows + NVENC/AMF): Desktop Duplication →
 /// D3D11 scaler/converter → encoder. Without it, frames are copied to system memory and
-/// scaled on the CPU, which stalls when a game keeps the GPU busy.
+/// scaled on the CPU, which stalls when a game keeps the GPU busy. The webcam overlay runs on
+/// the CPU, so it always uses the CPU path.
 fn video_command(o: &VideoOptions, gpu: bool) -> Command {
     let mut cmd = command();
     // Even height: NV12/H.264 need even dimensions (windows can have any size).
     let height = format!("trunc(min(ih\\,{})/2)*2", o.max_height);
     let scale = format!("scale=-2:{height}");
-    if test_source() {
-        let src = format!("testsrc2=size=1920x1080:rate={}", o.fps);
-        cmd.args(["-re", "-f", "lavfi", "-i", &src, "-vf", &format!("{scale},format=nv12")]);
+
+    // The screen either comes from an input (#0) or from a capture filter inside the graph.
+    let screen = if test_source() {
+        cmd.args(["-re", "-f", "lavfi", "-i", &format!("testsrc2=size=1920x1080:rate={}", o.fps)]);
+        "[0:v]".to_string()
     } else if cfg!(windows) {
-        let grab = match o.window {
+        match o.window {
             // Windows Graphics Capture of one window: works while it's covered, follows resizes.
             Some(hwnd) => format!(
-                "gfxcapture=hwnd={hwnd}:max_framerate={}:capture_cursor=1:display_border=0:resize_mode=scale_aspect",
+                "gfxcapture=hwnd={hwnd}:max_framerate={}:capture_cursor=1:display_border=0:resize_mode=scale_aspect,",
                 o.fps
             ),
-            None => format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", o.screen, o.fps),
-        };
-        let filters = if gpu {
-            format!("{grab},scale_d3d11=width=-2:height={height}:format=nv12")
-        } else {
-            format!("{grab},hwdownload,format=bgra,{scale},format=nv12")
-        };
-        cmd.args(["-filter_complex", &filters]);
+            None => format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1,", o.screen, o.fps),
+        }
     } else {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
         let _ = (o.screen, o.window); // x11grab captures the whole X screen
         cmd.args(["-f", "x11grab", "-framerate", &o.fps.to_string(), "-draw_mouse", "1", "-i", &display]);
-        cmd.args(["-vf", &format!("{scale},format=nv12")]);
-    }
+        "[0:v]".to_string()
+    };
+    let screen_inputs = if screen.starts_with('[') { 1 } else { 0 };
+    let download = if cfg!(windows) && !test_source() { "hwdownload,format=bgra," } else { "" };
+
+    let graph = match &o.webcam {
+        Some(cam) => {
+            cmd.args(cam.input_args());
+            let out_height = if o.out_height > 0 { o.out_height } else { o.max_height };
+            let (cam_chain, overlay) = cam.chain(screen_inputs, out_height);
+            format!("{screen}{download}{scale},{TIMESTAMPS}[bg];{cam_chain};{overlay},format=nv12")
+        }
+        None if gpu => format!("{screen}scale_d3d11=width=-2:height={height}:format=nv12"),
+        None => format!("{screen}{download}{scale},format=nv12"),
+    };
+    cmd.args(["-filter_complex", &graph]);
     cmd.args(o.encoder.args(o.kbps, o.fps))
         .args(["-an", "-bsf:v", "h264_metadata=aud=insert", "-f", "h264", "-flush_packets", "1", "pipe:1"]);
     cmd
@@ -178,8 +355,6 @@ pub enum PcSound {
     Off,
     /// Everything played on the default output.
     All,
-    /// Everything except this process and its children (e.g. Discord, to avoid echo).
-    Except(u32),
     /// Only this process and its children (e.g. the shared game).
     Only(u32),
 }
@@ -280,12 +455,28 @@ fn spawn(mut cmd: Command, stdin: Stdio) -> Result<(Child, tokio::task::JoinHand
 /// Runs the capture until FFmpeg exits (or the future is dropped, which kills it).
 /// If the all-GPU pipeline fails before producing a frame (old driver, missing D3D11 video
 /// processor), retries once with the CPU pipeline.
-pub async fn run_video(o: VideoOptions, tx: mpsc::Sender<AccessUnit>) -> Result<(), String> {
-    let gpu = cfg!(windows) && !test_source() && o.encoder.accepts_gpu_frames();
-    match run_video_once(&o, &tx, gpu).await {
+/// A webcam that fails to open (busy in another app, unplugged) doesn't stop the share: the
+/// capture restarts without it and `on_warning` says why.
+pub async fn run_video(mut o: VideoOptions, tx: mpsc::Sender<AccessUnit>, on_warning: impl FnOnce(String)) -> Result<(), String> {
+    let gpu = cfg!(windows) && !test_source() && o.encoder.accepts_gpu_frames() && o.webcam.is_none();
+    let result = match run_video_once(&o, &tx, gpu).await {
         Err(Failure { frames: 0, message }) if gpu => {
-            eprintln!("[telashare] pipeline na GPU falhou ({message}); usando a CPU");
-            run_video_once(&o, &tx, false).await.map_err(|f| f.message)
+            eprintln!("[nexshare] pipeline na GPU falhou ({message}); usando a CPU");
+            run_video_once(&o, &tx, false).await
+        }
+        result => result,
+    };
+    match result {
+        Err(Failure { frames: 0, message }) if o.webcam.is_some() => {
+            eprintln!("[nexshare] webcam falhou ({message}); transmitindo sem ela");
+            on_warning("Não foi possível abrir a webcam (está em uso por outro programa?). Transmitindo sem ela.".into());
+            o.webcam = None;
+            let gpu = cfg!(windows) && !test_source() && o.encoder.accepts_gpu_frames();
+            match run_video_once(&o, &tx, gpu).await {
+                Err(Failure { frames: 0, .. }) if gpu => run_video_once(&o, &tx, false).await,
+                result => result,
+            }
+            .map_err(|f| f.message)
         }
         result => result.map_err(|f| f.message),
     }
@@ -404,7 +595,7 @@ pub mod priority {
             })
         };
         if !ok {
-            eprintln!("[telashare] não foi possível subir a prioridade de GPU da captura");
+            eprintln!("[nexshare] não foi possível subir a prioridade de GPU da captura");
         }
         GPU.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
     }
@@ -415,5 +606,25 @@ pub mod priority {
             1 => Some("GPU: prioridade normal"),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dshow_camera_list() {
+        let log = r#"[dshow @ 0000] "Integrated Camera" (video)
+[dshow @ 0000]   Alternative name "@device_pnp_\\?\usb#vid_04f2&pid_b6dd#a"
+[dshow @ 0000] "Microfone (Realtek)" (audio)
+[dshow @ 0000]   Alternative name "@device_cm_{33D9A762}\wave_{abc}"
+[dshow @ 0000] "OBS Virtual Camera" (video)
+"#;
+        let cams = parse_dshow_cameras(log);
+        assert_eq!(cams.len(), 2);
+        assert_eq!(cams[0].name, "Integrated Camera");
+        assert!(cams[0].id.starts_with("@device_pnp_"));
+        assert_eq!(cams[1].id, "OBS Virtual Camera"); // no alternative name: falls back to the name
     }
 }

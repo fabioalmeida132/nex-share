@@ -1,5 +1,5 @@
 // Downloads the Windows FFmpeg (LGPL build: hardware H.264 encoders + Opus, no x264) that the
-// installer bundles next to TelaShare.exe. Run once before building for Windows:
+// installer bundles next to NexShare.exe. Run once before building for Windows:
 //   npm run fetch-ffmpeg
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ if (existsSync(target) && !process.argv.includes('--force')) {
   process.exit(0);
 }
 
-const work = mkdtempSync(join(tmpdir(), 'telashare-ffmpeg-'));
+const work = mkdtempSync(join(tmpdir(), 'nexshare-ffmpeg-'));
 try {
   console.log(`Baixando ${URL} …`);
   const res = await fetch(URL);

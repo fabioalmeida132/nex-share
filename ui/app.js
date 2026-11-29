@@ -20,6 +20,23 @@ function warn(text) {
 
 for (const [key, tab] of Object.entries(tabs)) tab.addEventListener('click', () => show(key));
 
+/** The splash plays its intro (≈2.3 s) and fades out; a click skips it. */
+function runSplash() {
+  const splash = $('splash');
+  if (!IS_APP || !splash) return;
+  const finish = (skipped) => {
+    if (splash.classList.contains('done')) return;
+    // Skipped early: bring the app in now instead of at the end of the intro.
+    if (skipped) document.documentElement.classList.add('skip-splash');
+    splash.classList.add('done');
+    setTimeout(() => splash.remove(), 600);
+  };
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  setTimeout(() => finish(reduced), reduced ? 300 : 2350);
+  splash.addEventListener('click', () => finish(true));
+}
+runSplash();
+
 // Watching needs WebRTC in the page; sharing runs natively in the app and doesn't.
 if (!('RTCPeerConnection' in window)) {
   warn(

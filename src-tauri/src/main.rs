@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, RunEvent, State};
-use tela_native::{AppWindow, Microphone, Screen, ShareOptions, ShareState, Sharing};
+use tela_native::{AppWindow, Microphone, Screen, ShareOptions, ShareState, Sharing, WebcamDevice};
 
 /// Validated by build.rs (no quotes or backslashes), so `{:?}` yields a valid JS string literal.
-const SERVER_URL: &str = env!("TELASHARE_SERVER");
+const SERVER_URL: &str = env!("NEXSHARE_SERVER");
 
 // Commands are async so they run on Tauri's tokio runtime, which the sharing engine needs.
 
@@ -19,6 +19,11 @@ async fn share_screens(sharing: State<'_, Sharing>) -> Result<Vec<Screen>, Strin
 #[tauri::command]
 async fn share_windows(sharing: State<'_, Sharing>) -> Result<Vec<AppWindow>, String> {
     sharing.windows()
+}
+
+#[tauri::command]
+async fn share_webcams(sharing: State<'_, Sharing>) -> Result<Vec<WebcamDevice>, String> {
+    sharing.webcams().await
 }
 
 #[tauri::command]
@@ -68,7 +73,7 @@ fn main() {
             // before the UI scripts run.
             let config = app.config().app.windows.first().cloned().expect("janela 'main' em tauri.conf.json");
             let _window = tauri::WebviewWindowBuilder::from_config(app, &config)?
-                .initialization_script(format!("window.__TELASHARE_SERVER__ = {SERVER_URL:?};"))
+                .initialization_script(format!("window.__NEXSHARE_SERVER__ = {SERVER_URL:?};"))
                 .build()?;
             #[cfg(target_os = "linux")]
             enable_webkit_media(&_window);
@@ -78,6 +83,7 @@ fn main() {
             share_screens,
             share_mics,
             share_windows,
+            share_webcams,
             share_state,
             share_start,
             share_update,
@@ -85,7 +91,7 @@ fn main() {
             share_end
         ])
         .build(tauri::generate_context!())
-        .expect("falha ao iniciar o TelaShare");
+        .expect("falha ao iniciar o NexShare");
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
@@ -121,6 +127,6 @@ fn enable_webkit_media(window: &tauri::WebviewWindow) {
         });
     });
     if let Err(err) = result {
-        eprintln!("[telashare] não consegui configurar o WebKitGTK: {err}");
+        eprintln!("[nexshare] não consegui configurar o WebKitGTK: {err}");
     }
 }

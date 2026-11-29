@@ -4,15 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>TelaShare</title>
+  <meta name="color-scheme" content="dark">
+  <title>NexShare</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/outfit.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script src="boot.js"></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <!-- Splash (desktop app only): the mark is drawn, fills up, then the name rises. -->
+  <div id="splash" class="splash" aria-hidden="true">
+    <div class="splash-mark">
+      <svg viewBox="240 240 650 600" class="splash-logo">
+        <defs>
+          <clipPath id="splash-fill-clip">
+            <rect class="splash-fill-rect" x="240" y="240" width="650" height="600"></rect>
+          </clipPath>
+        </defs>
+        <path class="splash-stroke" pathLength="1" d="M875.541 292.72C869.309 316.899 863.103 341.085 856.906 365.273C828.804 474.971 800.928 584.725 772.062 694.231C768.985 705.906 765.655 717.517 762.126 729.078C743.065 818.585 606.739 828.468 574.971 746.984C545.671 668.403 521.309 587.432 484.953 512.263C481.307 504.724 477.66 497.185 474.014 489.646C450.403 567.749 424.592 645.323 400.999 723.431C392.971 759.991 341.615 771.923 318.487 742.756C314.352 737.822 311.462 732.153 309.777 726.729C297.963 684.85 285.734 643.108 273.492 601.371C266.46 577.396 259.424 553.422 252.459 529.424C266.162 524.856 279.865 520.288 293.568 515.721C302.395 539.098 311.151 562.499 319.91 585.898C329.08 610.395 338.257 634.889 347.523 659.353C363.388 566.596 377.502 473.419 396.638 381.448C407.866 317.578 507.017 305.908 532.816 366.441C535.566 371.994 538.291 377.558 540.988 383.136C554.318 410.697 567.648 438.259 580.979 465.82C597.855 500.714 617.317 534.356 637.669 567.568C656.992 486.743 676.674 406.006 696.234 325.239C702.112 300.972 707.977 276.701 713.819 252.425C767.727 265.857 821.634 279.288 875.541 292.72Z"/>
+        <path class="splash-fill" clip-path="url(#splash-fill-clip)" d="M875.541 292.72C869.309 316.899 863.103 341.085 856.906 365.273C828.804 474.971 800.928 584.725 772.062 694.231C768.985 705.906 765.655 717.517 762.126 729.078C743.065 818.585 606.739 828.468 574.971 746.984C545.671 668.403 521.309 587.432 484.953 512.263C481.307 504.724 477.66 497.185 474.014 489.646C450.403 567.749 424.592 645.323 400.999 723.431C392.971 759.991 341.615 771.923 318.487 742.756C314.352 737.822 311.462 732.153 309.777 726.729C297.963 684.85 285.734 643.108 273.492 601.371C266.46 577.396 259.424 553.422 252.459 529.424C266.162 524.856 279.865 520.288 293.568 515.721C302.395 539.098 311.151 562.499 319.91 585.898C329.08 610.395 338.257 634.889 347.523 659.353C363.388 566.596 377.502 473.419 396.638 381.448C407.866 317.578 507.017 305.908 532.816 366.441C535.566 371.994 538.291 377.558 540.988 383.136C554.318 410.697 567.648 438.259 580.979 465.82C597.855 500.714 617.317 534.356 637.669 567.568C656.992 486.743 676.674 406.006 696.234 325.239C702.112 300.972 707.977 276.701 713.819 252.425C767.727 265.857 821.634 279.288 875.541 292.72Z"/>
+      </svg>
+    </div>
+    <p class="splash-word"><span>N</span><span>e</span><span>x</span><span>S</span><span>h</span><span>a</span><span>r</span><span>e</span></p>
+  </div>
+
   <header class="topbar">
-    <span class="brand">TelaShare</span>
+    <a class="brand" href="./" aria-label="NexShare">
+      <img src="logo.svg" alt="" width="30" height="30">
+      <span>NexShare</span>
+    </a>
     <nav class="tabs" id="tabs" role="tablist">
-      <button role="tab" id="tab-share" aria-controls="panel-share" aria-selected="true">Compartilhar</button>
+      <button role="tab" id="tab-share" aria-controls="panel-share" aria-selected="true">Transmitir</button>
       <button role="tab" id="tab-watch" aria-controls="panel-watch" aria-selected="false">Assistir</button>
     </nav>
   </header>
@@ -20,101 +43,181 @@
   <p id="unsupported" class="banner" role="alert" hidden></p>
 
   <main>
-    <!-- Sharing -->
+    <!-- Sharing (desktop app) -->
     <section id="panel-share" role="tabpanel" aria-labelledby="tab-share" class="share">
       <div class="stage">
-        <div id="stage-info" class="empty">Escolha ao lado o monitor ou a janela e clique em <strong>Compartilhar tela</strong>.</div>
+        <div class="stage-head">
+          <div>
+            <p class="eyebrow" id="stage-kicker">Pronto para transmitir</p>
+            <h1 id="stage-info">Escolha o que mostrar e clique em Compartilhar tela.</h1>
+          </div>
+          <div class="stage-actions">
+            <span id="live-badge" class="live-badge" hidden><i></i>Ao vivo</span>
+            <button id="stop-btn" class="btn ghost small" hidden>Pausar</button>
+            <button id="end-btn" class="btn danger small" hidden>Encerrar</button>
+          </div>
+        </div>
+
+        <!-- Schematic preview: where the webcam will sit on the shared screen. -->
+        <div class="preview" aria-hidden="true">
+          <div class="preview-screen">
+            <div class="preview-glow"></div>
+            <img class="preview-mark" src="logo.svg" alt="">
+            <div id="preview-cam" class="preview-cam" hidden>
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-foot">
+          <div id="code-card" class="code-card" hidden>
+            <div class="code-block">
+              <span class="label">Código da sala</span>
+              <code id="code">…</code>
+            </div>
+            <div class="code-actions">
+              <button id="copy-code-btn" class="btn ghost" disabled>
+                <svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15V6a3 3 0 0 1 3-3h7"/></svg>
+                <span class="btn-label">Copiar código</span>
+              </button>
+              <button id="copy-link-btn" class="btn ghost" disabled>
+                <svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>
+                <span class="btn-label">Copiar link</span>
+              </button>
+            </div>
+            <span id="room-link" class="room-link">…</span>
+          </div>
+          <p id="share-status" class="status" role="status"></p>
+          <p id="send-stats" class="stats-line" hidden></p>
+        </div>
       </div>
 
       <aside class="side">
         <div class="card">
-          <h2>Transmissão</h2>
-          <label>O que compartilhar
+          <h2>Fonte</h2>
+          <label class="field">O que compartilhar
             <span class="select-row">
               <select id="screen"><option value="">Carregando…</option></select>
-              <button id="refresh-sources" class="btn icon" type="button" title="Atualizar lista de janelas" aria-label="Atualizar lista de janelas">↻</button>
+              <button id="refresh-sources" class="icon-btn" type="button" title="Atualizar lista de janelas" aria-label="Atualizar lista de janelas">
+                <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>
+              </button>
             </span>
           </label>
-          <label>Qualidade
-            <select id="quality">
-              <option value="720">720p · 3 Mbps</option>
-              <option value="1080" selected>1080p · 6 Mbps</option>
-              <option value="1440">1440p · 10 Mbps</option>
-              <option value="source">Original · 14 Mbps</option>
-            </select>
-          </label>
-          <label>Taxa de quadros
-            <select id="fps">
-              <option value="30">30 FPS</option>
-              <option value="60" selected>60 FPS</option>
-            </select>
-          </label>
-          <label>Som do PC
-            <select id="pc-audio">
-              <option value="no-discord" selected>Tudo, menos o Discord</option>
-              <option value="app">Só o aplicativo compartilhado</option>
-              <option value="all">Todo o som do PC</option>
-              <option value="none">Nenhum</option>
-            </select>
-          </label>
-          <label>Microfone
-            <select id="mic"><option value="">Nenhum</option></select>
-          </label>
-          <button id="share-btn" class="btn primary">Compartilhar tela</button>
-          <button id="stop-btn" class="btn" hidden>Pausar</button>
-          <button id="end-btn" class="btn danger" hidden>Encerrar transmissão</button>
-          <p id="share-status" class="status" role="status"></p>
-          <p id="send-stats" class="hint" hidden></p>
-
-        </div>
-
-        <div class="card" id="code-card" hidden>
-          <h2>Código da transmissão</h2>
-          <div class="code-row">
-            <code id="code">…</code>
-            <button id="copy-code-btn" class="btn" disabled>Copiar</button>
+          <div class="field-row">
+            <label class="field">Qualidade
+              <select id="quality">
+                <option value="720">720p</option>
+                <option value="1080" selected>1080p</option>
+                <option value="1440">1440p</option>
+                <option value="source">Original</option>
+              </select>
+            </label>
+            <div class="field">Quadros
+              <div class="segmented" role="radiogroup" aria-label="Quadros por segundo">
+                <label><input type="radio" name="fps" value="30"><span>30</span></label>
+                <label><input type="radio" name="fps" value="60" checked><span>60</span></label>
+              </div>
+            </div>
           </div>
-          <div class="link-row">
-            <span id="room-link" class="link">…</span>
-            <button id="copy-link-btn" class="btn" disabled>Copiar link</button>
-          </div>
-          <p class="hint">Quem tiver este código assiste pelo app ou pelo site. Encerrar a transmissão invalida o código.</p>
         </div>
 
         <div class="card">
-          <h2>Assistindo <span id="viewer-count" class="badge">0</span></h2>
+          <h2>Áudio</h2>
+          <label class="field">Som do PC
+            <select id="pc-audio">
+              <option value="app" selected>O aplicativo compartilhado</option>
+              <option value="all">Todo o som do PC</option>
+              <option value="none">Nenhum</option>
+            </select>
+            <span id="audio-hint" class="hint" hidden>Inclui o Discord: quem estiver na call vai se ouvir. Para evitar, escolha um aplicativo.</span>
+          </label>
+          <label class="field">Microfone
+            <select id="mic"><option value="">Nenhum</option></select>
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>Webcam</h2>
+          <label class="field">Câmera
+            <select id="cam"><option value="">Nenhuma</option></select>
+          </label>
+          <div id="cam-options" class="cam-options" hidden>
+            <div class="field">Posição
+              <div class="corners" role="radiogroup" aria-label="Posição da webcam">
+                <label title="Canto superior esquerdo"><input type="radio" name="cam-position" value="top-left"><span></span></label>
+                <label title="Canto superior direito"><input type="radio" name="cam-position" value="top-right"><span></span></label>
+                <label title="Canto inferior esquerdo"><input type="radio" name="cam-position" value="bottom-left"><span></span></label>
+                <label title="Canto inferior direito"><input type="radio" name="cam-position" value="bottom-right" checked><span></span></label>
+              </div>
+            </div>
+            <div class="field">Formato
+              <div class="segmented" role="radiogroup" aria-label="Formato da webcam">
+                <label><input type="radio" name="cam-shape" value="square"><span>Quadrada</span></label>
+                <label><input type="radio" name="cam-shape" value="rounded" checked><span>Arredondada</span></label>
+                <label><input type="radio" name="cam-shape" value="circle"><span>Redonda</span></label>
+              </div>
+            </div>
+            <div class="field">Tamanho
+              <div class="segmented" role="radiogroup" aria-label="Tamanho da webcam">
+                <label><input type="radio" name="cam-size" value="small"><span>P</span></label>
+                <label><input type="radio" name="cam-size" value="medium" checked><span>M</span></label>
+                <label><input type="radio" name="cam-size" value="large"><span>G</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="share-btn" class="btn primary">
+            <span class="btn-label">Compartilhar tela</span>
+            <span class="btn-dot"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
+          </button>
+        </div>
+
+        <div class="card">
+          <h2>Assistindo <span id="viewer-count" class="count">0</span></h2>
           <ul id="viewers" class="viewers"><li class="muted">Ninguém ainda.</li></ul>
         </div>
       </aside>
     </section>
 
-    <!-- Watching -->
+    <!-- Watching (app and website) -->
     <section id="panel-watch" role="tabpanel" aria-labelledby="tab-watch" class="watch" hidden>
-      <form id="join-form" class="card join">
-        <h2>Assistir uma transmissão</h2>
-        <label>Código ou link da sala
-          <input id="code-input" autocomplete="off" spellcheck="false" placeholder="ex.: K7P-2QX" required>
+      <form id="join-form" class="join">
+        <img class="join-mark" src="logo.svg" alt="" width="56" height="56">
+        <h1>Assistir uma transmissão</h1>
+        <p class="muted">Cole o código que você recebeu, ou o link da sala.</p>
+        <label class="field">Código ou link
+          <input id="code-input" autocomplete="off" spellcheck="false" placeholder="K7P-2QX">
         </label>
-        <label>Seu nome
+        <label class="field">Seu nome
           <input id="name-input" maxlength="32" placeholder="Como vão te ver na lista">
         </label>
-        <p id="join-error" class="status error" role="alert"></p>
-        <button class="btn primary">Assistir</button>
+        <p id="join-error" class="status" role="alert"></p>
+        <button class="btn primary wide">
+          Assistir
+          <span class="btn-dot"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
+        </button>
       </form>
 
       <div id="player" class="player" hidden>
         <div class="player-video" id="player-video">
           <video id="remote" autoplay playsinline></video>
           <div id="watch-status" class="overlay">Conectando…</div>
-        </div>
-        <div class="controls">
-          <span class="live">AO VIVO</span>
-          <span id="stats" class="stats"></span>
-          <span class="grow"></span>
-          <button id="unmute-btn" class="btn primary" hidden>🔊 Ativar som</button>
-          <label class="volume">Volume <input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
-          <button id="fullscreen-btn" class="btn">Tela cheia</button>
-          <button id="leave-btn" class="btn danger">Sair</button>
+          <div class="controls">
+            <span class="live-badge"><i></i>Ao vivo</span>
+            <span id="stats" class="stats"></span>
+            <span class="grow"></span>
+            <button id="unmute-btn" class="btn primary small" hidden>Ativar som</button>
+            <label class="volume" title="Volume">
+              <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg>
+              <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+            </label>
+            <button id="fullscreen-btn" class="icon-btn" title="Tela cheia" aria-label="Tela cheia">
+              <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+            </button>
+            <button id="leave-btn" class="btn danger small">Sair</button>
+          </div>
         </div>
       </div>
     </section>

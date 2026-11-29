@@ -1,6 +1,6 @@
-# TelaShare: guia completo
+# NexShare: guia completo
 
-Este guia explica como o TelaShare funciona, como colocar o servidor na sua VPS com Docker e como configurar e gerar o app para Windows e Linux.
+Este guia explica como o NexShare funciona, como colocar o servidor na sua VPS com Docker e como configurar e gerar o app para Windows e Linux.
 
 - [1. O que é](#1-o-que-é)
 - [2. Como funciona](#2-como-funciona)
@@ -22,7 +22,7 @@ Este guia explica como o TelaShare funciona, como colocar o servidor na sua VPS 
 
 | Onde | O que dá para fazer |
 |---|---|
-| **App TelaShare** (Windows e Linux) | Compartilhar a tela e assistir transmissões colando o **código** (`K7P-2QX`) ou o **link da sala** |
+| **App NexShare** (Windows e Linux) | Compartilhar a tela e assistir transmissões colando o **código** (`K7P-2QX`) ou o **link da sala** |
 | **Site na sua VPS** (`https://seu-dominio/`) | Só **assistir**. Abrir `https://seu-dominio/?sala=K7P2QX` já entra direto na transmissão |
 
 ## 2. Como funciona
@@ -123,7 +123,7 @@ sudo ufw enable
 
 ```bash
 # do seu PC (WSL), na pasta acima de tela-share/
-rsync -av --exclude target --exclude node_modules tela-share/ usuario@IP-DA-VPS:~/telashare/
+rsync -av --exclude target --exclude node_modules tela-share/ usuario@IP-DA-VPS:~/nexshare/
 ```
 
 **5. Gerar o segredo do TURN** (guarde-o, ele é usado em dois lugares):
@@ -139,8 +139,8 @@ Use esta opção se você quer controlar cada container, ou se **a VPS já tem u
 **1. Gerar a imagem.** Rode na raiz do projeto, porque o build precisa das pastas `server/` e `ui/`:
 
 ```bash
-cd ~/telashare
-docker build -t telashare .
+cd ~/nexshare
+docker build -t nexshare .
 ```
 
 **2. Rodar o servidor**, publicado **só no localhost** (o proxy é quem fica exposto):
@@ -149,13 +149,13 @@ docker build -t telashare .
 DOMAIN=tela.seudominio.com
 TURN_SECRET=cole-o-segredo-aqui
 
-docker run -d --name telashare --restart unless-stopped \
+docker run -d --name nexshare --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -e TRUST_PROXY=1 \
   -e STUN_URLS="stun:$DOMAIN:3478" \
   -e TURN_URLS="turn:$DOMAIN:3478?transport=udp,turn:$DOMAIN:3478?transport=tcp" \
   -e TURN_SECRET="$TURN_SECRET" \
-  telashare
+  nexshare
 ```
 
 **3. Rodar o TURN (coturn):**
@@ -163,7 +163,7 @@ docker run -d --name telashare --restart unless-stopped \
 ```bash
 PUBLIC_IP=203.0.113.10   # IP público da VPS
 
-docker run -d --name telashare-turn --restart unless-stopped --network host \
+docker run -d --name nexshare-turn --restart unless-stopped --network host \
   coturn/coturn:4 -n --log-file=stdout \
   --listening-port=3478 --min-port=49160 --max-port=49200 \
   --use-auth-secret --static-auth-secret="$TURN_SECRET" \
@@ -215,16 +215,16 @@ server {
 **c) Não tem proxy nenhum:** suba um Caddy em container, que emite o certificado sozinho:
 
 ```bash
-mkdir -p ~/telashare-caddy && cat > ~/telashare-caddy/Caddyfile <<EOF
+mkdir -p ~/nexshare-caddy && cat > ~/nexshare-caddy/Caddyfile <<EOF
 $DOMAIN {
 	encode gzip
 	reverse_proxy 127.0.0.1:8080
 }
 EOF
 
-docker run -d --name telashare-caddy --restart unless-stopped --network host \
-  -v ~/telashare-caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
-  -v telashare-caddy-data:/data \
+docker run -d --name nexshare-caddy --restart unless-stopped --network host \
+  -v ~/nexshare-caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v nexshare-caddy-data:/data \
   caddy:2
 ```
 
@@ -233,7 +233,7 @@ docker run -d --name telashare-caddy --restart unless-stopped --network host \
 Sobe servidor + Caddy + coturn de uma vez. Use se as portas 80/443 da VPS estiverem livres.
 
 ```bash
-cd ~/telashare/deploy
+cd ~/nexshare/deploy
 cp .env.example .env
 nano .env        # DOMAIN, PUBLIC_IP e TURN_SECRET
 docker compose up -d --build
@@ -244,7 +244,7 @@ O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `Dockerfile` da raiz
 ### 4.4 Conferir se está funcionando
 
 1. **Site:** abra `https://tela.seudominio.com/`. Deve aparecer "Assistir uma transmissão" com cadeado de HTTPS válido.
-2. **Logs do servidor:** `docker logs telashare` deve mostrar `ouvindo na porta 8080`. Se aparecer `TURN desativado`, faltou `TURN_URLS` ou `TURN_SECRET`.
+2. **Logs do servidor:** `docker logs nexshare` deve mostrar `ouvindo na porta 8080`. Se aparecer `TURN desativado`, faltou `TURN_URLS` ou `TURN_SECRET`.
 3. **TURN:** gere uma credencial de teste na VPS:
 
    ```bash
@@ -261,14 +261,14 @@ O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `Dockerfile` da raiz
 
 ### 5.1 Apontar para a sua VPS
 
-O endereço da VPS vem da variável **`TELASHARE_SERVER`** na hora de compilar e não fica no código nem no git. Crie um `.env` na raiz do projeto (ele está no `.gitignore`):
+O endereço da VPS vem da variável **`NEXSHARE_SERVER`** na hora de compilar e não fica no código nem no git. Crie um `.env` na raiz do projeto (ele está no `.gitignore`):
 
 ```bash
 cp .env.example .env
-# edite: TELASHARE_SERVER=wss://tela.seudominio.com/ws
+# edite: NEXSHARE_SERVER=wss://tela.seudominio.com/ws
 ```
 
-Ou passe a variável direto no comando: `TELASHARE_SERVER=wss://tela.seudominio.com/ws npm run build` (no PowerShell: `$env:TELASHARE_SERVER="wss://..."; npm run build`). A variável tem prioridade sobre o `.env`.
+Ou passe a variável direto no comando: `NEXSHARE_SERVER=wss://tela.seudominio.com/ws npm run build` (no PowerShell: `$env:NEXSHARE_SERVER="wss://..."; npm run build`). A variável tem prioridade sobre o `.env`.
 
 Sem ela, a compilação para com uma mensagem explicando o que falta. Depois de trocar o domínio, **gere o app de novo**: o endereço fica embutido nele. A página web da VPS não precisa disso, porque sempre usa o próprio domínio.
 
@@ -317,7 +317,7 @@ Para gerar:
 PATH="$HOME/.local/bin:$PATH" NSISDIR="$HOME/.local/share/nsis-tauri/root" npm run build:windows
 ```
 
-O instalador sai em `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/TelaShare_0.1.0_x64-setup.exe`.
+O instalador sai em `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/NexShare_0.1.0_x64-setup.exe`.
 
 **Compilando no próprio Windows:** precisa do *Microsoft C++ Build Tools* ("Desenvolvimento para desktop com C++"). Depois `npm run fetch-ffmpeg` e `npm run build`; o instalador sai em `src-tauri\target\release\bundle\nsis\`.
 
@@ -348,7 +348,7 @@ npm run dev
 Para apontar o app para outro servidor sem recompilar (por exemplo um servidor local de testes), abra o console do app (botão direito → Inspecionar, só em modo dev) e rode:
 
 ```js
-localStorage.setItem('telashare:server', 'ws://127.0.0.1:8090/ws'); location.reload();
+localStorage.setItem('nexshare:server', 'ws://127.0.0.1:8090/ws'); location.reload();
 ```
 
 Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica em `http://127.0.0.1:8090/`).
@@ -377,9 +377,9 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 | Opção | O que vai na transmissão |
 |---|---|
-| **Tudo, menos o Discord** (padrão) | todo o som do PC, exceto o Discord (Discord, PTB ou Canary). Quem está na call **não se ouve duas vezes**. |
-| **Só o aplicativo compartilhado** | só o som do programa da janela escolhida (ex.: só o CS). Disponível ao compartilhar uma janela. Se trocar de janela ao vivo, o áudio acompanha. |
-| **Todo o som do PC** | tudo o que toca, inclusive a call. |
+| **Só o aplicativo compartilhado** (padrão ao compartilhar uma janela) | só o som do programa da janela escolhida (ex.: só o CS). O Discord e qualquer outro programa ficam de fora, então quem está na call **não se ouve duas vezes**. Se trocar de janela ao vivo, o áudio acompanha. |
+| **Só o som de outro aplicativo** | escolha na lista qualquer programa aberto (ex.: transmitir o monitor com o som só do Spotify). |
+| **Todo o som do PC** (padrão ao compartilhar um monitor) | tudo o que toca, **inclusive a call do Discord**; o app mostra um aviso amarelo. |
 | **Nenhum** | sem som do PC (o microfone, se escolhido, continua indo). |
 
 - Separar o som por aplicativo usa um recurso do **Windows 10 (versão 2004 ou mais nova) ou 11**. Em Windows mais antigo, o app transmite todo o som e mostra um aviso amarelo.
@@ -389,6 +389,16 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 - É misturado ao som do PC no próprio app (no Linux, pelo FFmpeg). A lista mostra os microfones conectados quando o app abriu; o padrão do Windows aparece como *(padrão)*. Conectou um microfone depois? Reabra o app.
 - As opções de áudio ficam travadas durante a transmissão. Para trocar, clique em **Pausar**, mude e compartilhe de novo (o código continua o mesmo).
+
+**Webcam (estilo Twitch):**
+
+- Em **Webcam → Câmera**, escolha a câmera. Aparecem as opções de **posição** (um dos quatro cantos), **formato** (quadrada, arredondada ou redonda) e **tamanho** (P, M, G = 18%, 25% ou 33% da altura do vídeo).
+- A prévia no palco mostra exatamente onde a câmera vai ficar.
+- Dá para mudar tudo **ao vivo**; o vídeo reinicia em cerca de 1 segundo (a câmera é reaberta).
+- A câmera é **misturada no próprio vídeo** (FFmpeg): quem assiste vê tudo junto, no app ou no site.
+- Com webcam ligada, a imagem passa pela CPU para a montagem (sem webcam, fica toda na GPU). Em PCs mais fracos, se o jogo pesar, use a webcam no tamanho P ou 30 fps.
+- Se a câmera estiver em uso por outro programa (Discord, OBS…), a transmissão continua **sem** ela e aparece um aviso amarelo. Feche a câmera no outro programa e escolha de novo.
+- No Linux, as câmeras V4L2 (`/dev/video*`) aparecem na lista.
 
 **Assistir:**
 
@@ -427,21 +437,21 @@ Em 30 fps, cerca de 60% disso. A taxa é fixa: se o upload não aguentar, o víd
 **Atualizar o servidor (opção A):**
 
 ```bash
-cd ~/telashare && git pull     # ou rsync de novo
-docker build -t telashare .
-docker rm -f telashare
+cd ~/nexshare && git pull     # ou rsync de novo
+docker build -t nexshare .
+docker rm -f nexshare
 # rode de novo o mesmo "docker run" do passo 4.2.2
 ```
 
-**Atualizar o servidor (opção B):** `cd ~/telashare/deploy && docker compose up -d --build`
+**Atualizar o servidor (opção B):** `cd ~/nexshare/deploy && docker compose up -d --build`
 
 > Atualizar o servidor encerra as transmissões em andamento (as salas ficam na memória).
 
 **Logs:**
 
 ```bash
-docker logs -f telashare
-docker logs -f telashare-turn
+docker logs -f nexshare
+docker logs -f nexshare-turn
 ```
 
 **Mudou a interface (`ui/`)?** A página web vem embutida no servidor, então gere a imagem de novo. O app também precisa ser gerado de novo.
@@ -452,21 +462,21 @@ docker logs -f telashare-turn
 
 | Sintoma | Causa provável | Solução |
 |---|---|---|
-| App: "Não foi possível conectar ao servidor" | `TELASHARE_SERVER` errado no `.env`, ou o proxy não repassa WebSocket | confira o domínio e gere o app de novo; no nginx, confira `Upgrade`/`Connection` |
+| App: "Não foi possível conectar ao servidor" | `NEXSHARE_SERVER` errado no `.env`, ou o proxy não repassa WebSocket | confira o domínio e gere o app de novo; no nginx, confira `Upgrade`/`Connection` |
 | Espectador fica em "Conectando…" e depois "Não deu para conectar direto…" | rede bloqueando conexão direta e o TURN não está funcionando | faça o teste do TURN (4.4); confira as portas 3478 e 49160–49200/UDP no firewall **e** no painel do provedor; confira se o `TURN_SECRET` é o mesmo nos dois containers |
 | "Código não encontrado" | sala encerrada, o app de quem transmite ficou mais de 2 min fechado, ou o servidor reiniciou | peça um código novo |
 | "Muitos códigos errados. Aguarde um minuto" | mais de 10 códigos errados em 1 minuto vindos do mesmo IP | aguarde 1 minuto |
 | Todos os espectadores contam como o mesmo IP no limite de tentativas | `TRUST_PROXY` desligado atrás do proxy, ou o nginx sem o `X-Forwarded-For` | `-e TRUST_PROXY=1` e o header do exemplo |
 | Vídeo preto ao transmitir um jogo | jogo em tela cheia exclusiva | use tela cheia em janela ou janela sem bordas |
 | Vídeo travando ou com resolução baixa | pouco upload para o número de espectadores | baixe a qualidade ou o FPS |
-| Transmissão lenta só com o jogo aberto | GPU a 100%: o jogo sem limite de FPS deixa pouco para a captura | o app já pede prioridade alta de GPU (veja "GPU: prioridade alta" na linha de "Ao vivo"); se aparecer "normal", rode o TelaShare como administrador; limitar o FPS do jogo (`fps_max` no CS2) também resolve |
+| Transmissão lenta só com o jogo aberto | GPU a 100%: o jogo sem limite de FPS deixa pouco para a captura | o app já pede prioridade alta de GPU (veja "GPU: prioridade alta" na linha de "Ao vivo"); se aparecer "normal", rode o NexShare como administrador; limitar o FPS do jogo (`fps_max` no CS2) também resolve |
 | Aviso de WebRTC no topo do app (Linux) | WebKitGTK sem WebRTC | assista pelo link no navegador e transmita pelo Windows (veja 5.4) |
 | Sem som na transmissão | "Som do PC" em *Nenhum*, ou a captura de áudio falhou (aparece um aviso amarelo no app) | escolha outra opção antes de compartilhar; confira se há uma saída de som padrão no Windows |
-| Espectadores ouvem a call do Discord / se ouvem duas vezes | "Som do PC" em *Todo o som do PC* | use **Tudo, menos o Discord** ou **Só o aplicativo compartilhado** |
-| Com "Só o aplicativo compartilhado", o jogo fica mudo | o som daquele jogo sai por outro processo (alguns launchers/anti-cheats) | use **Tudo, menos o Discord** |
+| Espectadores ouvem a call do Discord / se ouvem duas vezes | "Som do PC" em *Todo o som do PC* | escolha **Só o aplicativo compartilhado** ou o aplicativo na lista |
+| Com "Só o aplicativo compartilhado", o jogo fica mudo | o som daquele jogo sai por outro processo (alguns launchers/anti-cheats) | escolha na lista o processo que toca o som, ou **Todo o som do PC** |
 | Espectador vê o vídeo, mas sem som | o navegador bloqueou som automático | clique em **🔊 Ativar som** na barra do player |
 | "Nenhum codificador H.264 funcionou" | driver de vídeo desatualizado ou ausente | atualize o driver da NVIDIA/AMD/Intel |
-| "FFmpeg não encontrado" | instalação incompleta | reinstale o app (o `ffmpeg.exe` fica ao lado do `TelaShare.exe`) |
+| "FFmpeg não encontrado" | instalação incompleta | reinstale o app (o `ffmpeg.exe` fica ao lado do `NexShare.exe`) |
 | Monitor que não aparece na lista | monitor ligado a outra placa de vídeo (notebook com duas GPUs) | por enquanto só os monitores da placa principal aparecem; escolha a **janela** do programa em vez do monitor |
 | Janela que não aparece na lista | estava minimizada ou abriu depois | restaure a janela e clique em **↻** |
 | Janela com imagem preta | alguns programas bloqueiam captura (players com DRM, como Netflix no navegador) | não há como contornar; compartilhe outra coisa |

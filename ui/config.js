@@ -1,8 +1,8 @@
-// The app's VPS address comes from TELASHARE_SERVER at build time (injected by src-tauri/src/main.rs).
-// For tests it can be overridden without rebuilding: localStorage 'telashare:server'.
-const APP_SERVER_URL = localStorage.getItem('telashare:server') || window.__TELASHARE_SERVER__;
+// The app's VPS address comes from NEXSHARE_SERVER at build time (injected by src-tauri/src/main.rs).
+// For tests it can be overridden without rebuilding: localStorage 'nexshare:server'.
+const APP_SERVER_URL = localStorage.getItem('nexshare:server') || window.__NEXSHARE_SERVER__;
 
-/** Desktop app (Tauri) or the web page served by the TelaShare server itself. */
+/** Desktop app (Tauri) or the web page served by the NexShare server itself. */
 export const IS_APP =
   '__TAURI_INTERNALS__' in window || location.hostname === 'tauri.localhost' || location.protocol === 'tauri:';
 

@@ -59,7 +59,7 @@ pub struct AppWindow {
 }
 
 /// Top-level windows a person would recognise in the taskbar: visible, titled, not minimised
-/// (Windows can't capture minimised windows), not tool/hidden (cloaked) ones, not TelaShare.
+/// (Windows can't capture minimised windows), not tool/hidden (cloaked) ones, not NexShare.
 #[cfg(windows)]
 pub fn windows() -> Result<Vec<AppWindow>, String> {
     use windows::core::BOOL;

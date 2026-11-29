@@ -1,9 +1,9 @@
-//! The VPS address is baked into the app at build time, from the TELASHARE_SERVER environment
+//! The VPS address is baked into the app at build time, from the NEXSHARE_SERVER environment
 //! variable or, if unset, from a git-ignored `.env` file at the project root.
 
 use std::path::Path;
 
-const VAR: &str = "TELASHARE_SERVER";
+const VAR: &str = "NEXSHARE_SERVER";
 
 fn main() {
     let env_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.env");

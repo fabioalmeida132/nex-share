@@ -22,36 +22,6 @@ const PREFILL: Duration = Duration::from_millis(40);
 const WAIT_MS: u32 = 100;
 /// Per-process loopback can't report a device period; any reasonable buffer works.
 const PROCESS_LOOPBACK_BUFFER_HNS: i64 = 200_000;
-const DISCORD_EXES: &[&str] = &["discord.exe", "discordptb.exe", "discordcanary.exe"];
-
-/// The top Discord process (its children render the call audio), if Discord is running.
-pub fn discord_pid() -> Option<u32> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-    };
-
-    let mut procs: Vec<(u32, u32, String)> = Vec::new(); // (pid, parent, exe)
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
-        while ok {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-            procs.push((entry.th32ProcessID, entry.th32ParentProcessID, exe));
-            ok = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    let is_discord = |exe: &str| DISCORD_EXES.contains(&exe);
-    procs
-        .iter()
-        .filter(|(_, _, exe)| is_discord(exe))
-        .find(|(_, parent, _)| !procs.iter().any(|(pid, _, exe)| pid == parent && is_discord(exe)))
-        .map(|(pid, _, _)| *pid)
-}
-
 /// Process that owns a window (for "only the shared app's sound").
 pub fn window_pid(hwnd: u64) -> Option<u32> {
     use windows::Win32::Foundation::HWND;
@@ -114,11 +84,11 @@ fn start_source(source: &Source, stop: &Arc<AtomicBool>) -> Result<SourceQueue, 
     let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), String>>();
     let (thread_stop, thread_queue, thread_source) = (stop.clone(), queue.clone(), source.clone());
     std::thread::Builder::new()
-        .name("telashare-audio".into())
+        .name("nexshare-audio".into())
         .spawn(move || {
             if let Err(err) = capture(&thread_source, &thread_stop, &thread_queue, &ready_tx) {
                 let _ = ready_tx.send(Err(err.clone()));
-                eprintln!("[telashare] captura de áudio: {err}");
+                eprintln!("[nexshare] captura de áudio: {err}");
             }
         })
         .map_err(|e| e.to_string())?;
@@ -141,8 +111,8 @@ pub fn feed(mut stdin: ChildStdin, pc: PcSound, mic: Option<String>) -> Result<F
         let queue = match start_source(&Source::Pc(pc), &stop) {
             Ok(queue) => queue,
             // Per-app loopback needs Windows 10 2004+/11: fall back to all PC sound.
-            Err(err) if matches!(pc, PcSound::Except(_) | PcSound::Only(_)) => {
-                eprintln!("[telashare] áudio por aplicativo indisponível: {err}");
+            Err(err) if matches!(pc, PcSound::Only(_)) => {
+                eprintln!("[nexshare] áudio por aplicativo indisponível: {err}");
                 warning = Some("Este Windows não separa o som por aplicativo: transmitindo todo o som do PC.".into());
                 start_source(&Source::Pc(PcSound::All), &stop).map_err(&fail)?
             }
@@ -158,7 +128,7 @@ pub fn feed(mut stdin: ChildStdin, pc: PcSound, mic: Option<String>) -> Result<F
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
     let mixer_stop = stop.clone();
     std::thread::Builder::new()
-        .name("telashare-mixer".into())
+        .name("nexshare-mixer".into())
         .spawn(move || {
             let start = Instant::now() + PREFILL;
             let mut tick = 0u32;
@@ -195,9 +165,6 @@ fn open(source: &Source) -> Result<(AudioClient, i64), WasapiError> {
     };
     let enumerator = DeviceEnumerator::new()?;
     match source {
-        Source::Pc(PcSound::Except(pid)) => {
-            Ok((AudioClient::new_application_loopback_client(*pid, false)?, PROCESS_LOOPBACK_BUFFER_HNS))
-        }
         Source::Pc(PcSound::Only(pid)) => {
             Ok((AudioClient::new_application_loopback_client(*pid, true)?, PROCESS_LOOPBACK_BUFFER_HNS))
         }

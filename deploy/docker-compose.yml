@@ -1,8 +1,8 @@
-# TelaShare na VPS: servidor (salas + página de assistir), Caddy (HTTPS automático) e coturn (TURN).
+# NexShare na VPS: servidor (salas + página de assistir), Caddy (HTTPS automático) e coturn (TURN).
 # Uso: cp .env.example .env, preencha, e rode `docker compose up -d --build` nesta pasta.
 
 services:
-  telashare:
+  nexshare:
     build:
       context: ..
       dockerfile: Dockerfile
@@ -29,7 +29,7 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - telashare
+      - nexshare
 
   coturn:
     image: coturn/coturn:4
