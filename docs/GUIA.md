@@ -69,7 +69,7 @@ Detalhes:
 
 | Serviço | Para quê | Portas |
 |---|---|---|
-| `tela-server` (Dockerfile em `server/Dockerfile`) | salas, códigos, sinalização, credenciais TURN e a página web de assistir | 8080 (interna, atrás do proxy) |
+| `tela-server` (`Dockerfile` na raiz do projeto) | salas, códigos, sinalização, credenciais TURN e a página web de assistir | 8080 (interna, atrás do proxy) |
 | Proxy HTTPS (Caddy ou nginx) | HTTPS/WSS para o site e para o app | 80 e 443 TCP |
 | `coturn` | TURN/STUN | 3478 UDP+TCP, 49160–49200 UDP |
 
@@ -135,7 +135,7 @@ Use esta opção se você quer controlar cada container, ou se **a VPS já tem u
 
 ```bash
 cd ~/telashare
-docker build -f server/Dockerfile -t telashare .
+docker build -t telashare .
 ```
 
 **2. Rodar o servidor**, publicado **só no localhost** (o proxy é quem fica exposto):
@@ -234,7 +234,7 @@ nano .env        # DOMAIN, PUBLIC_IP e TURN_SECRET
 docker compose up -d --build
 ```
 
-O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `server/Dockerfile` da opção A.
+O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `Dockerfile` da raiz, como na opção A.
 
 ### 4.4 Conferir se está funcionando
 
@@ -256,13 +256,18 @@ O arquivo é o `deploy/docker-compose.yml`. Ele usa o mesmo `server/Dockerfile` 
 
 ### 5.1 Apontar para a sua VPS
 
-Edite `ui/config.js` e troque `SEU-DOMINIO` pelo seu domínio:
+O endereço da VPS vem da variável **`TELASHARE_SERVER`** na hora de compilar e não fica no código nem no git. Crie um `.env` na raiz do projeto (ele está no `.gitignore`):
 
-```js
-const APP_SERVER_URL = localStorage.getItem('telashare:server') || 'wss://tela.seudominio.com/ws';
+```bash
+cp .env.example .env
+# edite: TELASHARE_SERVER=wss://tela.seudominio.com/ws
 ```
 
-Depois de trocar o domínio, **gere o app de novo**: o endereço fica embutido nele. A página web da VPS não precisa disso, porque sempre usa o próprio domínio.
+Ou passe a variável direto no comando: `TELASHARE_SERVER=wss://tela.seudominio.com/ws npm run build` (no PowerShell: `$env:TELASHARE_SERVER="wss://..."; npm run build`). A variável tem prioridade sobre o `.env`.
+
+Sem ela, a compilação para com uma mensagem explicando o que falta. Depois de trocar o domínio, **gere o app de novo**: o endereço fica embutido nele. A página web da VPS não precisa disso, porque sempre usa o próprio domínio.
+
+> O domínio não é um segredo: ele fica dentro do `.exe` e aparece nos links das salas. Tirá-lo do git só evita expô-lo no repositório.
 
 ### 5.2 Ferramentas
 
@@ -372,7 +377,7 @@ Quando falta banda, o WebRTC reduz a qualidade sozinho: em *Fluidez* baixa a res
 
 ```bash
 cd ~/telashare && git pull     # ou rsync de novo
-docker build -f server/Dockerfile -t telashare .
+docker build -t telashare .
 docker rm -f telashare
 # rode de novo o mesmo "docker run" do passo 4.2.2
 ```
@@ -396,7 +401,7 @@ docker logs -f telashare-turn
 
 | Sintoma | Causa provável | Solução |
 |---|---|---|
-| App: "Não foi possível conectar ao servidor" | domínio errado em `ui/config.js`, ou o proxy não repassa WebSocket | confira o domínio e gere o app de novo; no nginx, confira `Upgrade`/`Connection` |
+| App: "Não foi possível conectar ao servidor" | `TELASHARE_SERVER` errado no `.env`, ou o proxy não repassa WebSocket | confira o domínio e gere o app de novo; no nginx, confira `Upgrade`/`Connection` |
 | Espectador fica em "Conectando…" e depois "Não deu para conectar direto…" | rede bloqueando conexão direta e o TURN não está funcionando | faça o teste do TURN (4.4); confira as portas 3478 e 49160–49200/UDP no firewall **e** no painel do provedor; confira se o `TURN_SECRET` é o mesmo nos dois containers |
 | "Código não encontrado" | sala encerrada, o app de quem transmite ficou mais de 2 min fechado, ou o servidor reiniciou | peça um código novo |
 | "Muitos códigos errados. Aguarde um minuto" | mais de 10 códigos errados em 1 minuto vindos do mesmo IP | aguarde 1 minuto |

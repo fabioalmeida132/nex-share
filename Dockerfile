@@ -1,4 +1,4 @@
-# Build context: repository root (the server embeds ../ui).
+# Servidor do TelaShare. Build a partir da raiz do repositório (o servidor embute a pasta ui/).
 FROM rust:1-slim AS build
 WORKDIR /src
 COPY server server

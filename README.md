@@ -13,11 +13,12 @@ O vídeo vai direto de quem transmite para cada espectador (WebRTC). A VPS só c
 
 ```bash
 # VPS: servidor (veja o guia para o TURN e o HTTPS)
-docker build -f server/Dockerfile -t telashare .
+docker build -t telashare .
 docker run -d --name telashare --restart unless-stopped -p 127.0.0.1:8080:8080 \
   -e TRUST_PROXY=1 -e TURN_URLS="turn:SEU-DOMINIO:3478?transport=udp" -e TURN_SECRET="..." telashare
 
-# App: aponte ui/config.js para wss://SEU-DOMINIO/ws e gere
+# App: o endereço da VPS vem do .env (fora do git)
+cp .env.example .env   # TELASHARE_SERVER=wss://SEU-DOMINIO/ws
 npm install
 npm run build
 ```
@@ -26,7 +27,8 @@ npm run build
 
 ```
 ui/          interface (usada pelo app e servida pela VPS)
-server/      servidor da VPS (Rust) + Dockerfile
+server/      servidor da VPS (Rust)
+Dockerfile   imagem do servidor (usada pelo Easypanel, docker build ou compose)
 src-tauri/   app desktop (Tauri 2)
 deploy/      docker-compose opcional: servidor + Caddy (HTTPS) + coturn (TURN)
 docs/        guia completo

@@ -1,17 +1,20 @@
 // Hides the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::Manager;
+/// Validated by build.rs (no quotes or backslashes), so `{:?}` yields a valid JS string literal.
+const SERVER_URL: &str = env!("TELASHARE_SERVER");
 
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            // The window is created here (not from tauri.conf.json) to inject the server address
+            // before the UI scripts run.
+            let config = app.config().app.windows.first().cloned().expect("janela 'main' em tauri.conf.json");
+            let _window = tauri::WebviewWindowBuilder::from_config(app, &config)?
+                .initialization_script(format!("window.__TELASHARE_SERVER__ = {SERVER_URL:?};"))
+                .build()?;
             #[cfg(target_os = "linux")]
-            if let Some(window) = app.get_webview_window("main") {
-                enable_webkit_media(&window);
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = app;
+            enable_webkit_media(&_window);
             Ok(())
         })
         .run(tauri::generate_context!())
