@@ -171,11 +171,29 @@ fn video_command(o: &VideoOptions, gpu: bool) -> Command {
     cmd
 }
 
+/// Which part of the PC's sound to capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PcSound {
+    #[default]
+    Off,
+    /// Everything played on the default output.
+    All,
+    /// Everything except this process and its children (e.g. Discord, to avoid echo).
+    Except(u32),
+    /// Only this process and its children (e.g. the shared game).
+    Only(u32),
+}
+
+impl PcSound {
+    pub fn on(self) -> bool {
+        self != PcSound::Off
+    }
+}
+
 /// What goes into the audio track.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioSources {
-    /// Everything the PC plays (loopback of the default output).
-    pub pc_sound: bool,
+    pub pc: PcSound,
     /// Microphone id (Windows: WASAPI endpoint id; Linux: PulseAudio/PipeWire source name).
     pub mic: Option<String>,
 }
@@ -186,7 +204,7 @@ fn audio_command(sources: &AudioSources) -> Command {
     let mut cmd = command();
     let mut inputs = 0;
     if test_source() {
-        for (on, freq) in [(sources.pc_sound, 440), (sources.mic.is_some(), 880)] {
+        for (on, freq) in [(sources.pc.on(), 440), (sources.mic.is_some(), 880)] {
             if on {
                 cmd.args(["-re", "-f", "lavfi", "-i", &format!("sine=frequency={freq}:sample_rate=48000")]);
                 inputs += 1;
@@ -196,7 +214,8 @@ fn audio_command(sources: &AudioSources) -> Command {
         cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
         inputs = 1;
     } else {
-        if sources.pc_sound {
+        if sources.pc.on() {
+            // Linux can't separate apps here: any PC-sound mode captures everything.
             cmd.args(["-f", "pulse", "-i", "@DEFAULT_MONITOR@"]);
             inputs += 1;
         }
@@ -309,16 +328,29 @@ async fn run_video_once(o: &VideoOptions, tx: &mpsc::Sender<AccessUnit>, gpu: bo
     }
 }
 
-pub async fn run_audio(sources: AudioSources, tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
+/// `on_warning` reports a non-fatal downgrade (e.g. per-app audio unsupported → all sound).
+pub async fn run_audio(
+    sources: AudioSources,
+    tx: mpsc::Sender<Vec<u8>>,
+    on_warning: impl FnOnce(String),
+) -> Result<(), String> {
     let use_wasapi = cfg!(windows) && !test_source();
     let stdin = if use_wasapi { Stdio::piped() } else { Stdio::null() };
     let (mut child, errors) = spawn(audio_command(&sources), stdin)?;
 
     #[cfg(windows)]
     let _feeder = match child.stdin.take() {
-        Some(stdin) => Some(crate::loopback::feed(stdin, sources.pc_sound, sources.mic.clone())?),
+        Some(stdin) => {
+            let feeder = crate::loopback::feed(stdin, sources.pc, sources.mic.clone())?;
+            if let Some(warning) = feeder.warning.clone() {
+                on_warning(warning);
+            }
+            Some(feeder)
+        }
         None => None,
     };
+    #[cfg(not(windows))]
+    let _ = on_warning;
 
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut reader = OggOpusReader::default();

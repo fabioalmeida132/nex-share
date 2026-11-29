@@ -51,11 +51,25 @@ pub struct ShareOptions {
     pub window: Option<u64>,
     pub quality: String,
     pub fps: u32,
-    /// Everything the PC plays.
-    pub audio: bool,
+    /// Which part of the PC's sound to send.
+    #[serde(default)]
+    pub pc_audio: PcAudio,
     /// Microphone to mix in (id from `Sharing::microphones`).
     #[serde(default)]
     pub mic: Option<String>,
+}
+
+/// PC sound choice, as offered in the UI.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PcAudio {
+    /// Everything except Discord, so people in the call don't hear themselves twice.
+    #[default]
+    NoDiscord,
+    /// Only the shared window's application (falls back to everything for a monitor).
+    App,
+    All,
+    None,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -111,8 +125,8 @@ struct Stats {
     fps: f64,
     kbps: f64,
     encoder: &'static str,
-    /// What the audio track carries, e.g. "som do PC + microfone".
-    sound: &'static str,
+    /// What the audio track carries, e.g. "som do PC sem o Discord + microfone".
+    sound: String,
     /// Windows: whether the capture got high GPU priority.
     gpu_priority: Option<&'static str>,
 }
@@ -187,13 +201,24 @@ impl Sharing {
         let mut inner = self.inner.lock().unwrap();
         let Some(session) = inner.session.as_mut() else { return };
         let Some(stats) = session.capture.as_ref().map(|c| c.stats.clone()) else { return };
-        // Audio sources can't change while live (the UI locks them).
-        let (audio, mic) = session.options.as_ref().map(|o| (o.audio, o.mic.clone())).unwrap_or_default();
-        session.options = Some(ShareOptions { audio, mic, ..options });
+        // Audio choices can't change while live (the UI locks them)…
+        let (pc_audio, mic) = session.options.as_ref().map(|o| (o.pc_audio, o.mic.clone())).unwrap_or_default();
+        session.options = Some(ShareOptions { pc_audio, mic, ..options });
         session.screen_size = size;
         let video = spawn_video(&self.inner, session, stats);
+        // …but "only the shared app" follows the newly chosen window.
+        let (sources, sound) = resolve_audio(session.options.as_ref().unwrap());
+        let restart_audio = session.capture.as_ref().is_some_and(|c| c.sources != sources);
+        let audio = restart_audio.then(|| spawn_audio_if_any(&self.inner, session, sources.clone()));
         if let Some(capture) = session.capture.as_mut() {
             std::mem::replace(&mut capture.video, video).abort();
+            if let Some(audio) = audio {
+                if let Some(old) = std::mem::replace(&mut capture.audio, audio) {
+                    old.abort();
+                }
+                capture.sources = sources;
+                capture.sound = sound;
+            }
         }
         inner.emit();
     }
@@ -276,6 +301,9 @@ struct Capture {
     video: JoinHandle<()>,
     audio: Option<JoinHandle<()>>,
     stats: Arc<Mutex<Option<Stats>>>,
+    /// What the audio task captures, and how the stats line describes it.
+    sources: ffmpeg::AudioSources,
+    sound: String,
 }
 
 struct Session {
@@ -397,9 +425,43 @@ fn start_capture(inner: &Arc<Mutex<Inner>>, session: &mut Session) {
     let options = session.options.clone().expect("options set");
     let stats = Arc::new(Mutex::new(None));
     let video = spawn_video(inner, session, stats.clone());
-    let sources = ffmpeg::AudioSources { pc_sound: options.audio, mic: options.mic.clone() };
-    let audio = (sources.pc_sound || sources.mic.is_some()).then(|| spawn_audio(inner, session.audio.clone(), sources));
-    session.capture = Some(Capture { video, audio, stats });
+    let (sources, sound) = resolve_audio(&options);
+    let audio = spawn_audio_if_any(inner, session, sources.clone());
+    session.capture = Some(Capture { video, audio, stats, sources, sound });
+}
+
+fn spawn_audio_if_any(inner: &Arc<Mutex<Inner>>, session: &Session, sources: ffmpeg::AudioSources) -> Option<JoinHandle<()>> {
+    (sources.pc.on() || sources.mic.is_some()).then(|| spawn_audio(inner, session.audio.clone(), sources))
+}
+
+/// Turns the UI choice into concrete capture targets (finding Discord's or the window's
+/// process) and a description for the stats line.
+fn resolve_audio(options: &ShareOptions) -> (ffmpeg::AudioSources, String) {
+    use ffmpeg::PcSound;
+    #[cfg(windows)]
+    let (discord, window_app) = (loopback::discord_pid, |w: u64| loopback::window_pid(w));
+    #[cfg(not(windows))]
+    let (discord, window_app) = (|| None::<u32>, |_: u64| None::<u32>);
+
+    let (pc, pc_label) = match options.pc_audio {
+        PcAudio::None => (PcSound::Off, None),
+        PcAudio::All => (PcSound::All, Some("som do PC")),
+        PcAudio::NoDiscord => match discord() {
+            Some(pid) => (PcSound::Except(pid), Some("som do PC sem o Discord")),
+            None => (PcSound::All, Some("som do PC")), // Discord isn't running: nothing to exclude
+        },
+        PcAudio::App => match options.window.and_then(window_app) {
+            Some(pid) => (PcSound::Only(pid), Some("som do aplicativo")),
+            None => (PcSound::All, Some("som do PC")), // sharing a monitor: no single app
+        },
+    };
+    let label = match (pc_label, options.mic.is_some()) {
+        (Some(pc), true) => format!("{pc} + microfone"),
+        (Some(pc), false) => pc.to_string(),
+        (None, true) => "microfone".to_string(),
+        (None, false) => "sem som".to_string(),
+    };
+    (ffmpeg::AudioSources { pc, mic: options.mic.clone() }, label)
 }
 
 /// Called with the `Inner` lock held: must not lock it again.
@@ -434,7 +496,7 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
                 let elapsed = window.0.elapsed().as_secs_f64();
                 if elapsed >= 1.0 {
                     let guard = inner.lock().unwrap();
-                    let sound = guard.session.as_ref().map_or("sem som", sound_label);
+                    let sound = guard.session.as_ref().map_or_else(|| "sem som".to_string(), sound_label);
                     *stats.lock().unwrap() = Some(Stats {
                         width,
                         height,
@@ -470,14 +532,10 @@ fn source_size(options: &ShareOptions) -> Option<(u32, u32)> {
     }
 }
 
-fn sound_label(session: &Session) -> &'static str {
-    let capturing = session.capture.as_ref().is_some_and(|c| c.audio.is_some());
-    let (pc, mic) = session.options.as_ref().map_or((false, false), |o| (o.audio, o.mic.is_some()));
-    match (capturing, pc, mic) {
-        (true, true, true) => "som do PC + microfone",
-        (true, true, false) => "som do PC",
-        (true, false, true) => "microfone",
-        _ => "sem som",
+fn sound_label(session: &Session) -> String {
+    match &session.capture {
+        Some(c) if c.audio.is_some() => c.sound.clone(),
+        _ => "sem som".to_string(),
     }
 }
 
@@ -485,7 +543,19 @@ fn spawn_audio(inner: &Arc<Mutex<Inner>>, track: Arc<TrackLocalStaticSample>, so
     let inner = inner.clone();
     tokio::spawn(async move {
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(50);
-        let capture = ffmpeg::run_audio(sources, tx);
+        let with_mic = sources.mic.is_some();
+        let warn_inner = inner.clone();
+        let capture = ffmpeg::run_audio(sources, tx, move |warning| {
+            // Per-app capture unavailable: it's sending all PC sound now; say so.
+            let mut guard = warn_inner.lock().unwrap();
+            if let Some(session) = guard.session.as_mut() {
+                if let Some(capture) = session.capture.as_mut() {
+                    capture.sound = if with_mic { "som do PC + microfone".into() } else { "som do PC".into() };
+                }
+                session.status = Some(StatusInfo { kind: "warn", text: warning });
+            }
+            guard.emit();
+        });
         let send = async {
             while let Some(packet) = rx.recv().await {
                 let sample = Sample { data: packet.into(), duration: Duration::from_millis(20), ..Default::default() };

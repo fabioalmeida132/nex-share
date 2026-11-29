@@ -15,7 +15,7 @@ export async function initShare() {
 
   const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
   for (const id of SETTING_IDS) if (saved[id]) $(id).value = saved[id];
-  if (saved.audio !== undefined) $('audio').checked = saved.audio;
+  if (saved.pcAudio) $('pc-audio').value = saved.pcAudio;
 
   // Source values: "screen:<monitor index>" or "window:<HWND>".
   const source = () => {
@@ -27,7 +27,7 @@ export async function initShare() {
     ...source(),
     quality: $('quality').value,
     fps: Number($('fps').value),
-    audio: $('audio').checked,
+    pc_audio: $('pc-audio').value,
     mic: $('mic').value || null,
   });
 
@@ -35,7 +35,7 @@ export async function initShare() {
     const o = options();
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ quality: o.quality, fps: o.fps, audio: o.audio, source: $('screen').value, mic: o.mic }),
+      JSON.stringify({ quality: o.quality, fps: o.fps, pcAudio: o.pc_audio, source: $('screen').value, mic: o.mic }),
     );
   }
 
@@ -110,8 +110,12 @@ export async function initShare() {
     $('share-btn').textContent = room ? 'Voltar a compartilhar' : 'Compartilhar tela';
     $('stop-btn').hidden = !live;
     $('end-btn').hidden = !room;
-    $('audio').disabled = live;
+    $('pc-audio').disabled = live;
     $('mic').disabled = live; // audio sources are fixed while live
+    // "Only the shared app" needs a window; with a monitor it would mean all PC sound.
+    const sharingWindow = $('screen').value.startsWith('window:');
+    $('pc-audio').querySelector('option[value="app"]').disabled = !sharingWindow;
+    if (!sharingWindow && $('pc-audio').value === 'app' && !live) $('pc-audio').value = 'no-discord';
 
     if (status) setStatus(statusEl, status.text, status.kind);
     else if (live) setStatus(statusEl, room ? 'Ao vivo' : 'Criando a transmissão…', room ? 'live' : '');
@@ -188,7 +192,7 @@ export async function initShare() {
       if (state.live) call('share_update', { options: options() });
     });
   }
-  $('audio').addEventListener('change', saveSettings);
+  $('pc-audio').addEventListener('change', saveSettings);
   // Switching the source while live restarts only the video (like Discord's "change screen").
   $('screen').addEventListener('change', () => {
     saveSettings();

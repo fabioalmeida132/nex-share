@@ -359,8 +359,10 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 **Transmitir (app → aba *Compartilhar*):**
 
-1. Em **O que compartilhar**, escolha um **monitor** ou uma **janela** (ex.: *Counter-Strike 2 · cs2.exe*). Escolha também a **Qualidade**, a **Taxa de quadros**, se quer **compartilhar o som do PC** e, se quiser narrar, o **Microfone** ("Nenhum" por padrão).
+1. Em **O que compartilhar**, escolha um **monitor** ou uma **janela** (ex.: *Counter-Strike 2 · cs2.exe*). Escolha também a **Qualidade**, a **Taxa de quadros**, o **Som do PC** e, se quiser narrar, o **Microfone** ("Nenhum" por padrão).
 2. Clique em **Compartilhar tela**. Não aparece seletor do navegador: a captura começa direto no que foi escolhido.
+3. Copie o **código** ou o **link** e envie.
+4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · o que vai no áudio (ex.: *som do PC sem o Discord + microfone*) · prioridade de GPU.
 
 **Monitor ou janela:**
 
@@ -370,15 +372,23 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 - Dá para **trocar ao vivo**: escolha outro monitor ou outra janela durante a transmissão. Só o vídeo reinicia (menos de 1 s); o código e os espectadores continuam.
 - Se a janela transmitida for fechada, a transmissão de vídeo para com um aviso; escolha outra fonte e clique em **Voltar a compartilhar**.
 - No Linux só existe a opção de tela inteira.
-3. Copie o **código** ou o **link** e envie.
-4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · o que vai no áudio (*som do PC + microfone*, *som do PC*, *microfone* ou *sem som*) · prioridade de GPU.
 
-**Áudio:**
+**Som do PC:**
 
-- **Som do PC** é **tudo o que toca no PC** (jogo, música, a call do Discord). Para os espectadores não ouvirem a call, mude a saída do Discord para outro dispositivo.
-- **Microfone** é misturado ao som do PC no próprio app (no Linux, pelo FFmpeg). A lista mostra os microfones conectados quando o app abriu; o padrão do Windows aparece marcado como *(padrão)*. Conectou um microfone depois? Reabra o app.
-- As fontes de áudio ficam travadas durante a transmissão. Para trocar, clique em **Pausar**, mude e compartilhe de novo (o código continua o mesmo).
-- Se você usa o mesmo microfone numa call do Discord, os espectadores também ouvem a call (pelo som do PC). O microfone em si não ecoa: o app não toca o microfone de volta.
+| Opção | O que vai na transmissão |
+|---|---|
+| **Tudo, menos o Discord** (padrão) | todo o som do PC, exceto o Discord (Discord, PTB ou Canary). Quem está na call **não se ouve duas vezes**. |
+| **Só o aplicativo compartilhado** | só o som do programa da janela escolhida (ex.: só o CS). Disponível ao compartilhar uma janela. Se trocar de janela ao vivo, o áudio acompanha. |
+| **Todo o som do PC** | tudo o que toca, inclusive a call. |
+| **Nenhum** | sem som do PC (o microfone, se escolhido, continua indo). |
+
+- Separar o som por aplicativo usa um recurso do **Windows 10 (versão 2004 ou mais nova) ou 11**. Em Windows mais antigo, o app transmite todo o som e mostra um aviso amarelo.
+- No Linux, qualquer opção diferente de *Nenhum* envia todo o som do PC.
+
+**Microfone:**
+
+- É misturado ao som do PC no próprio app (no Linux, pelo FFmpeg). A lista mostra os microfones conectados quando o app abriu; o padrão do Windows aparece como *(padrão)*. Conectou um microfone depois? Reabra o app.
+- As opções de áudio ficam travadas durante a transmissão. Para trocar, clique em **Pausar**, mude e compartilhe de novo (o código continua o mesmo).
 
 **Assistir:**
 
@@ -451,7 +461,9 @@ docker logs -f telashare-turn
 | Vídeo travando ou com resolução baixa | pouco upload para o número de espectadores | baixe a qualidade ou o FPS |
 | Transmissão lenta só com o jogo aberto | GPU a 100%: o jogo sem limite de FPS deixa pouco para a captura | o app já pede prioridade alta de GPU (veja "GPU: prioridade alta" na linha de "Ao vivo"); se aparecer "normal", rode o TelaShare como administrador; limitar o FPS do jogo (`fps_max` no CS2) também resolve |
 | Aviso de WebRTC no topo do app (Linux) | WebKitGTK sem WebRTC | assista pelo link no navegador e transmita pelo Windows (veja 5.4) |
-| Sem som na transmissão | "Compartilhar o som do PC" desmarcado, ou a captura de áudio falhou (aparece um aviso amarelo no app) | marque antes de compartilhar; confira se há uma saída de som padrão no Windows |
+| Sem som na transmissão | "Som do PC" em *Nenhum*, ou a captura de áudio falhou (aparece um aviso amarelo no app) | escolha outra opção antes de compartilhar; confira se há uma saída de som padrão no Windows |
+| Espectadores ouvem a call do Discord / se ouvem duas vezes | "Som do PC" em *Todo o som do PC* | use **Tudo, menos o Discord** ou **Só o aplicativo compartilhado** |
+| Com "Só o aplicativo compartilhado", o jogo fica mudo | o som daquele jogo sai por outro processo (alguns launchers/anti-cheats) | use **Tudo, menos o Discord** |
 | Espectador vê o vídeo, mas sem som | o navegador bloqueou som automático | clique em **🔊 Ativar som** na barra do player |
 | "Nenhum codificador H.264 funcionou" | driver de vídeo desatualizado ou ausente | atualize o driver da NVIDIA/AMD/Intel |
 | "FFmpeg não encontrado" | instalação incompleta | reinstale o app (o `ffmpeg.exe` fica ao lado do `TelaShare.exe`) |

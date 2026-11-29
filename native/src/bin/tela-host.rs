@@ -11,7 +11,7 @@ async fn main() {
         url,
         Arc::new(|state| println!("{}", serde_json::to_string(&state).unwrap_or_default())),
     );
-    let options = tela_native::ShareOptions { screen: 0, window: None, quality: "1080".into(), fps: 60, audio: true, mic: std::env::var("TELASHARE_TEST_MIC").ok() };
+    let options = tela_native::ShareOptions { screen: 0, window: None, quality: "1080".into(), fps: 60, pc_audio: tela_native::PcAudio::All, mic: std::env::var("TELASHARE_TEST_MIC").ok() };
     if let Err(err) = sharing.start(options).await {
         eprintln!("erro: {err}");
         std::process::exit(1);

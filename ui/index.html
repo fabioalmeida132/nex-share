@@ -49,7 +49,14 @@
               <option value="60" selected>60 FPS</option>
             </select>
           </label>
-          <label class="check"><input type="checkbox" id="audio" checked> Compartilhar o som do PC</label>
+          <label>Som do PC
+            <select id="pc-audio">
+              <option value="no-discord" selected>Tudo, menos o Discord</option>
+              <option value="app">Só o aplicativo compartilhado</option>
+              <option value="all">Todo o som do PC</option>
+              <option value="none">Nenhum</option>
+            </select>
+          </label>
           <label>Microfone
             <select id="mic"><option value="">Nenhum</option></select>
           </label>

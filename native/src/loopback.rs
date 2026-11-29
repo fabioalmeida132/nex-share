@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
-use wasapi::{initialize_mta, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use wasapi::{initialize_mta, AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 
+use crate::ffmpeg::PcSound;
 use crate::mixer::{self, SourceQueue};
 use crate::Microphone;
 
@@ -19,6 +20,46 @@ const TICK: Duration = Duration::from_millis(20);
 /// Let the capture queues fill a little before the first tick.
 const PREFILL: Duration = Duration::from_millis(40);
 const WAIT_MS: u32 = 100;
+/// Per-process loopback can't report a device period; any reasonable buffer works.
+const PROCESS_LOOPBACK_BUFFER_HNS: i64 = 200_000;
+const DISCORD_EXES: &[&str] = &["discord.exe", "discordptb.exe", "discordcanary.exe"];
+
+/// The top Discord process (its children render the call audio), if Discord is running.
+pub fn discord_pid() -> Option<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+
+    let mut procs: Vec<(u32, u32, String)> = Vec::new(); // (pid, parent, exe)
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+        while ok {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+            procs.push((entry.th32ProcessID, entry.th32ParentProcessID, exe));
+            ok = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    let is_discord = |exe: &str| DISCORD_EXES.contains(&exe);
+    procs
+        .iter()
+        .filter(|(_, _, exe)| is_discord(exe))
+        .find(|(_, parent, _)| !procs.iter().any(|(pid, _, exe)| pid == parent && is_discord(exe)))
+        .map(|(pid, _, _)| *pid)
+}
+
+/// Process that owns a window (for "only the shared app's sound").
+pub fn window_pid(hwnd: u64) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as usize as *mut _), Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
 
 /// Active microphones (and other capture devices, e.g. line-in).
 pub fn microphones() -> Result<Vec<Microphone>, String> {
@@ -41,6 +82,8 @@ pub fn microphones() -> Result<Vec<Microphone>, String> {
 pub struct Feeder {
     stop: Arc<AtomicBool>,
     writer: tokio::task::JoinHandle<()>,
+    /// Set when per-app capture wasn't available and all PC sound is used instead.
+    pub warning: Option<String>,
 }
 
 impl Drop for Feeder {
@@ -52,50 +95,63 @@ impl Drop for Feeder {
 
 #[derive(Clone)]
 enum Source {
-    PcSound,
+    Pc(PcSound),
     Microphone(String),
 }
 
 impl Source {
     fn label(&self) -> &'static str {
         match self {
-            Source::PcSound => "o som do PC",
+            Source::Pc(_) => "o som do PC",
             Source::Microphone(_) => "o microfone",
         }
     }
 }
 
-pub fn feed(mut stdin: ChildStdin, pc_sound: bool, mic: Option<String>) -> Result<Feeder, String> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let sources: Vec<Source> =
-        pc_sound.then_some(Source::PcSound).into_iter().chain(mic.map(Source::Microphone)).collect();
+/// Starts a capture thread for `source`; returns its queue once the device is open.
+fn start_source(source: &Source, stop: &Arc<AtomicBool>) -> Result<SourceQueue, String> {
+    let queue: SourceQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), String>>();
+    let (thread_stop, thread_queue, thread_source) = (stop.clone(), queue.clone(), source.clone());
+    std::thread::Builder::new()
+        .name("telashare-audio".into())
+        .spawn(move || {
+            if let Err(err) = capture(&thread_source, &thread_stop, &thread_queue, &ready_tx) {
+                let _ = ready_tx.send(Err(err.clone()));
+                eprintln!("[telashare] captura de áudio: {err}");
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => Ok(queue),
+        Ok(Err(err)) => Err(format!("Não foi possível capturar {}: {err}", source.label())),
+        Err(_) => Err(format!("{} não respondeu.", source.label())),
+    }
+}
 
-    // One capture thread per source; each reports whether its device opened.
+pub fn feed(mut stdin: ChildStdin, pc: PcSound, mic: Option<String>) -> Result<Feeder, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let fail = |err: String| {
+        stop.store(true, Ordering::Relaxed);
+        err
+    };
     let mut queues = Vec::new();
-    for source in sources {
-        let queue: SourceQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let (ready_tx, ready_rx) = std_mpsc::channel::<Result<(), String>>();
-        let (thread_stop, thread_queue, thread_source) = (stop.clone(), queue.clone(), source.clone());
-        std::thread::Builder::new()
-            .name("telashare-audio".into())
-            .spawn(move || {
-                if let Err(err) = capture(&thread_source, &thread_stop, &thread_queue, &ready_tx) {
-                    let _ = ready_tx.send(Err(err.clone()));
-                    eprintln!("[telashare] captura de áudio: {err}");
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => queues.push(queue),
-            Ok(Err(err)) => {
-                stop.store(true, Ordering::Relaxed);
-                return Err(format!("Não foi possível capturar {}: {err}", source.label()));
+    let mut warning = None;
+    if pc.on() {
+        let queue = match start_source(&Source::Pc(pc), &stop) {
+            Ok(queue) => queue,
+            // Per-app loopback needs Windows 10 2004+/11: fall back to all PC sound.
+            Err(err) if matches!(pc, PcSound::Except(_) | PcSound::Only(_)) => {
+                eprintln!("[telashare] áudio por aplicativo indisponível: {err}");
+                warning = Some("Este Windows não separa o som por aplicativo: transmitindo todo o som do PC.".into());
+                start_source(&Source::Pc(PcSound::All), &stop).map_err(&fail)?
             }
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                return Err(format!("{} não respondeu.", source.label()));
-            }
-        }
+            Err(err) => return Err(fail(err)),
+        };
+        queues.push(queue);
+    }
+    if let Some(id) = mic {
+        queues.push(start_source(&Source::Microphone(id), &stop).map_err(&fail)?);
     }
 
     // Mixer clock: one 20 ms chunk per tick, scheduled against a fixed start so it doesn't drift.
@@ -127,27 +183,37 @@ pub fn feed(mut stdin: ChildStdin, pc_sound: bool, mic: Option<String>) -> Resul
             }
         }
     });
-    Ok(Feeder { stop, writer })
+    Ok(Feeder { stop, writer, warning })
 }
 
-fn open(source: &Source) -> Result<Device, WasapiError> {
+/// Opens the audio client for a source; returns it with the buffer duration to request.
+fn open(source: &Source) -> Result<(AudioClient, i64), WasapiError> {
+    let device_client = |device: wasapi::Device| -> Result<(AudioClient, i64), WasapiError> {
+        let client = device.get_iaudioclient()?;
+        let (_, min_period) = client.get_device_period()?;
+        Ok((client, min_period))
+    };
     let enumerator = DeviceEnumerator::new()?;
     match source {
-        Source::PcSound => enumerator.get_default_device(Direction::Render),
-        Source::Microphone(id) => enumerator.get_device(id),
+        Source::Pc(PcSound::Except(pid)) => {
+            Ok((AudioClient::new_application_loopback_client(*pid, false)?, PROCESS_LOOPBACK_BUFFER_HNS))
+        }
+        Source::Pc(PcSound::Only(pid)) => {
+            Ok((AudioClient::new_application_loopback_client(*pid, true)?, PROCESS_LOOPBACK_BUFFER_HNS))
+        }
+        // Capture direction on the render device = loopback of everything it plays.
+        Source::Pc(_) => device_client(enumerator.get_default_device(Direction::Render)?),
+        Source::Microphone(id) => device_client(enumerator.get_device(id)?),
     }
 }
 
 fn capture(source: &Source, stop: &AtomicBool, queue: &SourceQueue, ready: &std_mpsc::Sender<Result<(), String>>) -> Result<(), String> {
     let err = |e: WasapiError| e.to_string();
     initialize_mta().ok().map_err(|e| e.to_string())?;
-    let device = open(source).map_err(err)?;
-    let mut client = device.get_iaudioclient().map_err(err)?;
+    let (mut client, buffer_hns) = open(source).map_err(err)?;
     // The audio engine converts whatever the device uses (mono mic, 44.1 kHz…) to this.
     let format = WaveFormat::new(32, 32, SampleType::Float, mixer::SAMPLE_RATE, mixer::CHANNELS, None);
-    let (_, min_period) = client.get_device_period().map_err(err)?;
-    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: min_period };
-    // Capture direction on the render device = loopback; on a microphone = normal recording.
+    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: buffer_hns };
     client.initialize_client(&format, Direction::Capture, mode, None).map_err(err)?;
     let event = client.set_get_eventhandle().map_err(err)?;
     let capture = client.get_audiocaptureclient().map_err(err)?;
