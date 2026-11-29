@@ -9,7 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tela-native = { path = "../native" }
 
-# Linux: Tauri's webview is WebKitGTK, where WebRTC and screen capture are off by default.
+# Linux: Tauri's webview is WebKitGTK, where WebRTC (needed to watch) is off by default.
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0", features = ["v2_38"] }

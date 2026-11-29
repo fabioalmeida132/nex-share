@@ -46,7 +46,10 @@ Este guia explica como o TelaShare funciona, como colocar o servidor na sua VPS 
 
 Passo a passo de uma transmissão:
 
-1. **Você clica em "Compartilhar tela"** no app e escolhe a tela ou janela (o seletor é o do próprio sistema).
+1. **Você escolhe o monitor no app e clica em "Compartilhar tela".** A transmissão é toda **nativa** (pasta `native/`), sem passar pelo navegador:
+   - **Windows:** o FFmpeg embutido captura o monitor pelo *Desktop Duplication* (o mesmo recurso do OBS) e comprime em H.264 **na placa de vídeo** (NVENC, AMF ou QuickSync; o app testa qual funciona; sem nenhuma, usa o Media Foundation do Windows). O som do PC vem do **WASAPI loopback**, comprimido em Opus.
+   - **Linux (X11):** FFmpeg do sistema com `x11grab` e o monitor do PulseAudio/PipeWire.
+   - O vídeo e o áudio são enviados por WebRTC em Rust (`webrtc-rs`).
 2. O app abre um WebSocket com o servidor da VPS e **cria uma sala**. O servidor responde com:
    - o **código** de 6 caracteres (`K7P-2QX`; sem `0/O` e `1/I`, para não confundir);
    - um **segredo da sala**, que só o seu app conhece e que serve para reconectar caso a internet oscile;
@@ -59,7 +62,9 @@ Passo a passo de uma transmissão:
 
 Detalhes:
 
-- **Qualidade:** cada espectador recebe uma transmissão própria. Dá para escolher resolução (720p a "Original"), FPS (15/30/60), prioridade (*Nitidez* para texto e código, *Fluidez* para jogos) e codec (H.264 com aceleração por hardware, VP9 ou AV1). Resolução, FPS e prioridade mudam **ao vivo**. A transmissão já começa perto da qualidade escolhida, sem a rampa de ~15 s que o WebRTC tem por padrão.
+- **Qualidade:** o vídeo é comprimido **uma vez** e a mesma transmissão vai para todos os espectadores. Dá para escolher resolução (720p a "Original") e FPS (30/60); as duas mudam **ao vivo** (a captura reinicia em menos de um segundo). A taxa é fixa (CBR): não diminui sozinha se a internet de alguém não aguentar; nesse caso, baixe a qualidade.
+- **Keyframe a cada 1 s:** quem entra no meio começa a ver em até 1 segundo, e uma perda de pacotes some em até 1 segundo.
+- **Perfil H.264 *constrained baseline*:** é o único que o Firefox decodifica em WebRTC, então funciona em qualquer navegador.
 - **Pausar** para a captura, mas mantém a sala: quem está assistindo fica esperando você voltar, com o mesmo código.
 - **Encerrar transmissão** apaga a sala: o código para de funcionar e a próxima transmissão ganha um código novo.
 - **Fechou o app ou caiu a internet?** A sala espera **2 minutos**. Se o app voltar nesse tempo, continua com o mesmo código. Se não voltar, a sala é apagada.
@@ -284,16 +289,37 @@ npm install
 
 ### 5.3 Windows
 
-Compile **no próprio Windows**, não no WSL. Precisa também do *Microsoft C++ Build Tools*: no instalador do Visual Studio Build Tools, marque "Desenvolvimento para desktop com C++". O WebView2 já vem no Windows 10/11.
+O instalador leva junto o **FFmpeg** (build LGPL, com os codificadores de hardware e Opus, ~45 MB comprimido). Baixe-o uma vez antes de compilar:
 
-```powershell
-npm run build
+```bash
+npm run fetch-ffmpeg     # salva em src-tauri/bin/ (fora do git)
 ```
 
-Os instaladores ficam em:
+**Compilando pelo Linux/WSL (é como este projeto é gerado hoje).** Uma vez só:
 
-- `src-tauri\target\release\bundle\msi\TelaShare_0.1.0_x64_en-US.msi`
-- `src-tauri\target\release\bundle\nsis\TelaShare_0.1.0_x64-setup.exe`
+```bash
+sudo apt update && sudo apt install -y nsis lld llvm clang
+ln -sf /usr/bin/clang ~/.local/bin/clang-cl          # o Ubuntu não cria esse atalho
+rustup target add x86_64-pc-windows-msvc
+cargo install --locked cargo-xwin
+```
+
+O NSIS 3.08 do Ubuntu 22.04 não tem `Win/RestartManager.nsh`, que o Tauri exige. Monte uma cópia com ele:
+
+```bash
+cp -r /usr/share/nsis ~/.local/share/nsis-tauri/root
+node -e 'fetch("https://raw.githubusercontent.com/kichik/nsis/master/Include/Win/RestartManager.nsh").then(r=>r.text()).then(t=>require("fs").writeFileSync(process.env.HOME+"/.local/share/nsis-tauri/root/Include/Win/RestartManager.nsh",t))'
+```
+
+Para gerar:
+
+```bash
+PATH="$HOME/.local/bin:$PATH" NSISDIR="$HOME/.local/share/nsis-tauri/root" npm run build:windows
+```
+
+O instalador sai em `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/TelaShare_0.1.0_x64-setup.exe`.
+
+**Compilando no próprio Windows:** precisa do *Microsoft C++ Build Tools* ("Desenvolvimento para desktop com C++"). Depois `npm run fetch-ffmpeg` e `npm run build`; o instalador sai em `src-tauri\target\release\bundle\nsis\`.
 
 Distribua o `-setup.exe` para os amigos. Na primeira execução, o Windows SmartScreen pode avisar que o app é de "editor desconhecido", porque não tem assinatura de código: clique em *Mais informações → Executar assim mesmo*.
 
@@ -309,10 +335,9 @@ npm run build
 
 Os instaladores ficam em `src-tauri/target/release/bundle/`: `deb/`, `rpm/` e `appimage/`.
 
-> ⚠️ **Limitação importante do Linux.** No Linux, o Tauri usa o **WebKitGTK** da distribuição, e muitas distros o distribuem **sem WebRTC**. O app tenta ligar o WebRTC e a captura de tela. Se o sistema não suportar, aparece um aviso no topo do app.
-> - Sem WebRTC, o app não transmite nem assiste nesse Linux. Para **assistir**, use o link no Chrome ou no Firefox.
-> - **Compartilhar**, nesse caso, só pelo app no Windows (ou num Linux cujo WebKitGTK tenha WebRTC).
-> - Teste no seu Linux antes de divulgar: `npm run dev` abre o app; veja se aparece o aviso.
+No Linux o app usa o `ffmpeg` do sistema (`sudo apt install ffmpeg`) para transmitir, capturando a tela X11 inteira (`x11grab`) e o som pelo PulseAudio/PipeWire. Wayland puro não é suportado: use uma sessão X11.
+
+> ⚠️ **Assistir pelo app no Linux:** a reprodução usa o **WebKitGTK** da distribuição, que muitas vezes vem **sem WebRTC**. Nesse caso aparece um aviso no topo do app; transmitir continua funcionando, e para assistir use o link no Chrome ou no Firefox.
 
 ### 5.5 Rodar em modo desenvolvimento
 
@@ -334,10 +359,12 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 **Transmitir (app → aba *Compartilhar*):**
 
-1. Escolha **Qualidade**, **Taxa de quadros**, **Priorizar** e **Codec**.
-2. Clique em **Compartilhar tela** e escolha a tela ou janela.
+1. Escolha a **Tela** (monitor), a **Qualidade** e a **Taxa de quadros**, e se quer **compartilhar o som do PC**.
+2. Clique em **Compartilhar tela**. Não aparece seletor do navegador: a captura começa direto no monitor escolhido.
 3. Copie o **código** ou o **link** e envie.
-4. A lista *Assistindo* mostra quem está conectado.
+4. A lista *Assistindo* mostra quem está conectado. Abaixo de "Ao vivo" aparece o que está saindo: resolução · fps · Mbps · codificador (ex.: *NVIDIA NVENC*) · com/sem som.
+
+O som enviado é **tudo o que toca no PC** (jogo, música, a call do Discord). Para os espectadores não ouvirem a call, mude a saída do Discord para outro dispositivo.
 
 **Assistir:**
 
@@ -347,27 +374,27 @@ Servidor local de testes: `cd server && PORT=8090 cargo run` (a página web fica
 
 **Configurações recomendadas:**
 
-| Uso | Qualidade | FPS | Priorizar | Codec |
-|---|---|---|---|---|
-| Jogo (CS2, Valorant…) | 1080p | 60 | Fluidez | H.264 |
-| Código, planilhas, slides | 1080p ou Original | 15–30 | Nitidez | H.264 ou VP9 |
-| Internet de upload fraca | 720p | 30 | conforme o uso | VP9 |
+| Uso | Qualidade | FPS |
+|---|---|---|
+| Jogo (CS2, Valorant…) | 1080p | 60 |
+| Código, planilhas, slides | 1080p ou Original | 30 |
+| Internet de upload fraca | 720p | 30 |
 
 **CS2 e outros jogos:**
 
-- Use **Tela cheia em janela** ou **Janela sem bordas**. Em tela cheia exclusiva, a captura pode sair preta (o mesmo acontece no Discord e no OBS).
-- A captura usa o mesmo recurso do sistema que o OBS e o Discord usam. Só lê a imagem da tela, não toca no jogo e não interage com o anti-cheat.
-- O H.264 usa o encoder da placa de vídeo (NVENC/AMF/QuickSync), então o impacto no FPS do jogo é pequeno.
+- Prefira **Tela cheia em janela** ou **Janela sem bordas**. O Desktop Duplication costuma capturar até tela cheia exclusiva, mas a janela sem bordas é a opção mais garantida.
+- A captura só lê a imagem do monitor (como o OBS); não toca no jogo nem interage com o anti-cheat.
+- A compressão roda na placa de vídeo, então o impacto no FPS do jogo é pequeno.
 
 **Quanto de internet precisa (upload de quem transmite):**
 
-| Qualidade | Por espectador | 3 espectadores |
+| Qualidade | 60 fps, por espectador | 3 espectadores |
 |---|---|---|
-| 720p | ~2,5 Mbps | ~7,5 Mbps |
-| 1080p | ~5 Mbps | ~15 Mbps |
-| 1440p | ~8 Mbps | ~24 Mbps |
+| 720p | 3 Mbps | 9 Mbps |
+| 1080p | 6 Mbps | 18 Mbps |
+| 1440p | 10 Mbps | 30 Mbps |
 
-Quando falta banda, o WebRTC reduz a qualidade sozinho: em *Fluidez* baixa a resolução, em *Nitidez* baixa o FPS.
+Em 30 fps, cerca de 60% disso. A taxa é fixa: se o upload não aguentar, o vídeo dos espectadores trava e se recupera a cada segundo. Nesse caso, baixe a qualidade.
 
 ---
 
@@ -409,7 +436,11 @@ docker logs -f telashare-turn
 | Vídeo preto ao transmitir um jogo | jogo em tela cheia exclusiva | use tela cheia em janela ou janela sem bordas |
 | Vídeo travando ou com resolução baixa | pouco upload para o número de espectadores | baixe a qualidade ou o FPS |
 | Aviso de WebRTC no topo do app (Linux) | WebKitGTK sem WebRTC | assista pelo link no navegador e transmita pelo Windows (veja 5.4) |
-| Sem som na transmissão | "Compartilhar áudio" desmarcado, ou o sistema não oferece áudio para a janela escolhida | marque antes de compartilhar; no Windows o áudio do sistema funciona ao compartilhar a **tela inteira** |
+| Sem som na transmissão | "Compartilhar o som do PC" desmarcado, ou a captura de áudio falhou (aparece um aviso amarelo no app) | marque antes de compartilhar; confira se há uma saída de som padrão no Windows |
+| Espectador vê o vídeo, mas sem som | o navegador bloqueou som automático | clique em **🔊 Ativar som** na barra do player |
+| "Nenhum codificador H.264 funcionou" | driver de vídeo desatualizado ou ausente | atualize o driver da NVIDIA/AMD/Intel |
+| "FFmpeg não encontrado" | instalação incompleta | reinstale o app (o `ffmpeg.exe` fica ao lado do `TelaShare.exe`) |
+| Monitor que não aparece na lista | monitor ligado a outra placa de vídeo (notebook com duas GPUs) | por enquanto só os monitores da placa principal aparecem |
 
 ---
 

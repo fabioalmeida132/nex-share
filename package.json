@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "fetch-ffmpeg": "node scripts/fetch-ffmpeg.mjs",
+    "build:windows": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

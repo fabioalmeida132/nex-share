@@ -1,12 +1,59 @@
 // Hides the console window on Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager, RunEvent, State};
+use tela_native::{Screen, ShareOptions, ShareState, Sharing};
+
 /// Validated by build.rs (no quotes or backslashes), so `{:?}` yields a valid JS string literal.
 const SERVER_URL: &str = env!("TELASHARE_SERVER");
 
+// Commands are async so they run on Tauri's tokio runtime, which the sharing engine needs.
+
+#[tauri::command]
+async fn share_screens(sharing: State<'_, Sharing>) -> Result<Vec<Screen>, String> {
+    sharing.screens()
+}
+
+#[tauri::command]
+async fn share_state(sharing: State<'_, Sharing>) -> Result<ShareState, String> {
+    Ok(sharing.state())
+}
+
+#[tauri::command]
+async fn share_start(sharing: State<'_, Sharing>, options: ShareOptions) -> Result<(), String> {
+    sharing.start(options).await
+}
+
+#[tauri::command]
+async fn share_update(sharing: State<'_, Sharing>, options: ShareOptions) -> Result<(), String> {
+    sharing.update(options);
+    Ok(())
+}
+
+#[tauri::command]
+async fn share_pause(sharing: State<'_, Sharing>) -> Result<(), String> {
+    sharing.pause();
+    Ok(())
+}
+
+#[tauri::command]
+async fn share_end(sharing: State<'_, Sharing>) -> Result<(), String> {
+    sharing.end();
+    Ok(())
+}
+
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .setup(|app| {
+            let handle = app.handle().clone();
+            app.manage(Sharing::new(
+                SERVER_URL,
+                Arc::new(move |state: ShareState| {
+                    let _ = handle.emit("share-state", state);
+                }),
+            ));
             // The window is created here (not from tauri.conf.json) to inject the server address
             // before the UI scripts run.
             let config = app.config().app.windows.first().cloned().expect("janela 'main' em tauri.conf.json");
@@ -17,8 +64,24 @@ fn main() {
             enable_webkit_media(&_window);
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .invoke_handler(tauri::generate_handler![
+            share_screens,
+            share_state,
+            share_start,
+            share_update,
+            share_pause,
+            share_end
+        ])
+        .build(tauri::generate_context!())
         .expect("falha ao iniciar o TelaShare");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            // End the room (so the code stops working) and stop FFmpeg before quitting.
+            let sharing = handle.state::<Sharing>();
+            tauri::async_runtime::block_on(sharing.shutdown());
+        }
+    });
 }
 
 /// WebKitGTK ships WebRTC and getUserMedia/getDisplayMedia disabled and denies media

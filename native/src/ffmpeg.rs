@@ -1,0 +1,270 @@
+//! FFmpeg processes: screen capture + hardware H.264 encoding, and system audio to Opus.
+//!
+//! Windows uses the bundled ffmpeg.exe (next to the app's exe); Linux uses the system ffmpeg.
+//! `TELASHARE_FFMPEG` overrides the path (handy for tests).
+
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+
+use crate::stream::{AccessUnit, H264Splitter, OggOpusReader};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // each platform probes only some of these
+pub enum Encoder {
+    Nvenc,
+    Amf,
+    Qsv,
+    MediaFoundation,
+    X264,
+}
+
+impl Encoder {
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoder::Nvenc => "NVIDIA NVENC",
+            Encoder::Amf => "AMD AMF",
+            Encoder::Qsv => "Intel QuickSync",
+            Encoder::MediaFoundation => "Windows Media Foundation",
+            Encoder::X264 => "x264 (CPU)",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Encoder::Nvenc => "h264_nvenc",
+            Encoder::Amf => "h264_amf",
+            Encoder::Qsv => "h264_qsv",
+            Encoder::MediaFoundation => "h264_mf",
+            Encoder::X264 => "libx264",
+        }
+    }
+
+    /// NVENC and AMF read the GPU textures from the Desktop Duplication capture directly.
+    #[cfg(windows)]
+    fn accepts_gpu_frames(self) -> bool {
+        matches!(self, Encoder::Nvenc | Encoder::Amf)
+    }
+
+    /// Low-latency constant bitrate, no B-frames, one keyframe per second, constrained
+    /// baseline profile (the only one Firefox's WebRTC decoder supports).
+    fn args(self, kbps: u32, fps: u32) -> Vec<String> {
+        let b = format!("{kbps}k");
+        let buf = format!("{}k", kbps / 2);
+        let g = fps.to_string();
+        let mut args: Vec<String> = vec!["-c:v".into(), self.name().into()];
+        let extra: &[&str] = match self {
+            Encoder::Nvenc => &["-preset", "p4", "-tune", "ll", "-rc", "cbr", "-zerolatency", "1", "-profile:v", "baseline"],
+            Encoder::Amf => &["-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr", "-profile:v", "constrained_baseline"],
+            Encoder::Qsv => &["-preset", "veryfast", "-look_ahead", "0", "-profile:v", "baseline"],
+            Encoder::MediaFoundation => &["-rate_control", "cbr", "-scenario", "display_remoting", "-profile:v", "baseline"],
+            Encoder::X264 => &["-preset", "veryfast", "-tune", "zerolatency", "-profile:v", "baseline"],
+        };
+        args.extend(extra.iter().map(|s| s.to_string()));
+        args.extend(["-b:v", &b, "-maxrate", &b, "-bufsize", &buf, "-bf", "0", "-g", &g].map(String::from));
+        args
+    }
+}
+
+#[cfg(windows)]
+const CANDIDATES: &[Encoder] = &[Encoder::Nvenc, Encoder::Amf, Encoder::Qsv, Encoder::MediaFoundation];
+#[cfg(not(windows))]
+const CANDIDATES: &[Encoder] = &[Encoder::Nvenc, Encoder::X264];
+
+pub fn ffmpeg_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("TELASHARE_FFMPEG") {
+        return path.into();
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
+        return dir.join("ffmpeg.exe");
+    }
+    "ffmpeg".into()
+}
+
+fn command() -> Command {
+    let mut cmd = Command::new(ffmpeg_path());
+    cmd.args(["-hide_banner", "-nostats", "-loglevel", "error"]).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd
+}
+
+/// First encoder that can actually encode on this machine (drivers present, GPU supported).
+pub async fn probe_encoder() -> Result<Encoder, String> {
+    let mut errors = Vec::new();
+    for &enc in CANDIDATES {
+        let mut cmd = command();
+        cmd.args(["-f", "lavfi", "-i", "color=c=black:s=1280x720:r=30", "-frames:v", "5", "-vf", "format=nv12"])
+            .args(enc.args(2500, 30))
+            .args(["-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        match cmd.output().await {
+            Ok(out) if out.status.success() => return Ok(enc),
+            Ok(out) => errors.push(format!("{}: {}", enc.name(), last_line(&out.stderr))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("FFmpeg não encontrado ({}).", ffmpeg_path().display()))
+            }
+            Err(err) => errors.push(format!("{}: {err}", enc.name())),
+        }
+    }
+    Err(format!("Nenhum codificador H.264 funcionou: {}", errors.join("; ")))
+}
+
+fn last_line(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("falhou").trim().to_string()
+}
+
+pub struct VideoOptions {
+    pub screen: u32,
+    /// Native height of the chosen screen, when known (Windows), to skip scaling.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub screen_height: Option<u32>,
+    pub max_height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+    pub encoder: Encoder,
+}
+
+/// `TELASHARE_TEST_SOURCE=1` replaces the screen and sound with FFmpeg's test pattern and tone.
+fn test_source() -> bool {
+    std::env::var("TELASHARE_TEST_SOURCE").is_ok_and(|v| v == "1")
+}
+
+fn video_command(o: &VideoOptions) -> Command {
+    let mut cmd = command();
+    let scale = format!("scale=-2:min(ih\\,{})", o.max_height);
+    if test_source() {
+        let src = format!("testsrc2=size=1920x1080:rate={}", o.fps);
+        cmd.args(["-re", "-f", "lavfi", "-i", &src, "-vf", &format!("{scale},format=nv12")]);
+        cmd.args(o.encoder.args(o.kbps, o.fps))
+            .args(["-an", "-bsf:v", "h264_metadata=aud=insert", "-f", "h264", "-flush_packets", "1", "pipe:1"]);
+        return cmd;
+    }
+    #[cfg(windows)]
+    {
+        let grab = format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", o.screen, o.fps);
+        cmd.args(["-f", "lavfi", "-i", &grab]);
+        let needs_scale = o.screen_height.map_or(true, |h| h > o.max_height);
+        if needs_scale || !o.encoder.accepts_gpu_frames() {
+            // Copy to system memory (needed by QSV/MF and for CPU scaling).
+            cmd.args(["-vf", &format!("hwdownload,format=bgra,{scale},format=nv12")]);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        let _ = o.screen; // x11grab captures the whole X screen
+        cmd.args(["-f", "x11grab", "-framerate", &o.fps.to_string(), "-draw_mouse", "1", "-i", &display]);
+        cmd.args(["-vf", &format!("{scale},format=nv12")]);
+    }
+    cmd.args(o.encoder.args(o.kbps, o.fps))
+        .args(["-an", "-bsf:v", "h264_metadata=aud=insert", "-f", "h264", "-flush_packets", "1", "pipe:1"]);
+    cmd
+}
+
+fn audio_command() -> Command {
+    let mut cmd = command();
+    if test_source() {
+        cmd.args(["-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-ac", "2"]);
+    } else if cfg!(windows) {
+        cmd.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
+    } else {
+        cmd.args(["-f", "pulse", "-i", "@DEFAULT_MONITOR@"]);
+    }
+    cmd.args([
+        "-vn", "-c:a", "libopus", "-b:a", "128k", "-application", "lowdelay", "-frame_duration", "20",
+        "-page_duration", "20000", "-flush_packets", "1", "-f", "ogg", "pipe:1",
+    ]);
+    cmd
+}
+
+/// Spawns with stdout piped; stderr goes to a background reader that keeps the last line.
+fn spawn(mut cmd: Command, stdin: Stdio) -> Result<(Child, tokio::task::JoinHandle<String>), String> {
+    let mut child = cmd
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Não foi possível iniciar o FFmpeg: {err}"))?;
+    let stderr = child.stderr.take().expect("stderr piped");
+    let errors = tokio::spawn(async move {
+        let mut last = String::new();
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !line.trim().is_empty() {
+                eprintln!("[ffmpeg] {line}");
+                last = line;
+            }
+        }
+        last
+    });
+    Ok((child, errors))
+}
+
+/// Runs the capture until FFmpeg exits (or the future is dropped, which kills it).
+pub async fn run_video(o: VideoOptions, tx: mpsc::Sender<AccessUnit>) -> Result<(), String> {
+    let (mut child, errors) = spawn(video_command(&o), Stdio::null())?;
+    let mut stdout = child.stdout.take().expect("stdout piped");
+    let mut splitter = H264Splitter::default();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                for unit in splitter.push(&buf[..n]) {
+                    if tx.send(unit).await.is_err() {
+                        return Ok(()); // receiver gone: stopping on purpose
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let last = errors.await.unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("A captura de vídeo parou: {}", if last.is_empty() { status.to_string() } else { last }))
+    }
+}
+
+pub async fn run_audio(tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
+    let use_loopback = cfg!(windows) && !test_source();
+    let stdin = if use_loopback { Stdio::piped() } else { Stdio::null() };
+    let (mut child, errors) = spawn(audio_command(), stdin)?;
+
+    #[cfg(windows)]
+    let _feeder = match child.stdin.take() {
+        Some(stdin) => Some(super::loopback::feed(stdin)?),
+        None => None,
+    };
+
+    let mut stdout = child.stdout.take().expect("stdout piped");
+    let mut reader = OggOpusReader::default();
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        match stdout.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                for packet in reader.push(&buf[..n]) {
+                    if tx.send(packet).await.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let last = errors.await.unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("A captura de áudio parou: {}", if last.is_empty() { status.to_string() } else { last }))
+    }
+}

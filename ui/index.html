@@ -23,47 +23,36 @@
     <!-- Sharing -->
     <section id="panel-share" role="tabpanel" aria-labelledby="tab-share" class="share">
       <div class="stage">
-        <video id="preview" autoplay muted playsinline></video>
-        <div id="preview-empty" class="empty">Sua tela aparece aqui quando você começar a compartilhar.</div>
+        <div id="stage-info" class="empty">Escolha a tela ao lado e clique em <strong>Compartilhar tela</strong>.</div>
       </div>
 
       <aside class="side">
         <div class="card">
           <h2>Transmissão</h2>
+          <label>Tela
+            <select id="screen"><option value="">Carregando…</option></select>
+          </label>
           <label>Qualidade
             <select id="quality">
-              <option value="720">720p · 2,5 Mbps</option>
-              <option value="1080" selected>1080p · 5 Mbps</option>
-              <option value="1440">1440p · 8 Mbps</option>
-              <option value="source">Original · 12 Mbps</option>
+              <option value="720">720p · 3 Mbps</option>
+              <option value="1080" selected>1080p · 6 Mbps</option>
+              <option value="1440">1440p · 10 Mbps</option>
+              <option value="source">Original · 14 Mbps</option>
             </select>
           </label>
           <label>Taxa de quadros
             <select id="fps">
-              <option value="15">15 FPS</option>
-              <option value="30" selected>30 FPS</option>
-              <option value="60">60 FPS</option>
+              <option value="30">30 FPS</option>
+              <option value="60" selected>60 FPS</option>
             </select>
           </label>
-          <label>Priorizar
-            <select id="mode">
-              <option value="detail">Nitidez (texto, código, slides)</option>
-              <option value="motion">Fluidez (jogos, vídeos)</option>
-            </select>
-          </label>
-          <label>Codec
-            <select id="codec">
-              <option value="video/H264">H.264 (aceleração por hardware)</option>
-              <option value="video/VP9">VP9 (melhor qualidade, mais CPU)</option>
-              <option value="video/AV1">AV1 (melhor compressão, CPU alta)</option>
-              <option value="auto">Automático</option>
-            </select>
-          </label>
-          <label class="check"><input type="checkbox" id="audio"> Compartilhar áudio</label>
+          <label class="check"><input type="checkbox" id="audio" checked> Compartilhar o som do PC</label>
           <button id="share-btn" class="btn primary">Compartilhar tela</button>
           <button id="stop-btn" class="btn" hidden>Pausar</button>
           <button id="end-btn" class="btn danger" hidden>Encerrar transmissão</button>
           <p id="share-status" class="status" role="status"></p>
+          <p id="send-stats" class="hint" hidden></p>
+
         </div>
 
         <div class="card" id="code-card" hidden>
@@ -109,6 +98,7 @@
           <span class="live">AO VIVO</span>
           <span id="stats" class="stats"></span>
           <span class="grow"></span>
+          <button id="unmute-btn" class="btn primary" hidden>🔊 Ativar som</button>
           <label class="volume">Volume <input id="volume" type="range" min="0" max="1" step="0.05" value="1"></label>
           <button id="fullscreen-btn" class="btn">Tela cheia</button>
           <button id="leave-btn" class="btn danger">Sair</button>

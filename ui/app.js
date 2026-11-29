@@ -20,22 +20,18 @@ function warn(text) {
 
 for (const [key, tab] of Object.entries(tabs)) tab.addEventListener('click', () => show(key));
 
-const hasWebRTC = 'RTCPeerConnection' in window;
-const canCapture = Boolean(navigator.mediaDevices?.getDisplayMedia);
-
-if (!hasWebRTC) {
+// Watching needs WebRTC in the page; sharing runs natively in the app and doesn't.
+if (!('RTCPeerConnection' in window)) {
   warn(
     IS_APP
-      ? 'O navegador interno deste sistema não tem WebRTC (comum no Linux). Abra o link da sala em um navegador como Chrome ou Firefox para assistir.'
+      ? 'O navegador interno deste sistema não tem WebRTC (comum no Linux): dá para transmitir, mas para assistir abra o link da sala no Chrome ou Firefox.'
       : 'Este navegador não suporta WebRTC. Use Chrome, Edge ou Firefox atualizados.',
   );
 }
 
 // Sharing is only available in the desktop app; the web page is watch-only.
 if (IS_APP) {
-  initShare();
-  if (hasWebRTC && !canCapture) warn('Este sistema não permite capturar a tela pelo app. Você ainda pode assistir.');
-  $('share-btn').disabled = !hasWebRTC || !canCapture;
+  initShare().catch((err) => warn(`Não foi possível iniciar a transmissão nativa: ${err}`));
 } else {
   $('tabs').hidden = true;
   show('watch');

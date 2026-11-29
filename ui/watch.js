@@ -81,6 +81,7 @@ export function initWatch() {
           video.srcObject = stream;
           play();
         }
+        updateSound(); // the audio track may arrive after the video one
       };
       peer.onicecandidate = (e) =>
         e.candidate && channel.send({ type: 'signal', data: { candidate: e.candidate.toJSON(), offerId: id } });
@@ -99,17 +100,28 @@ export function initWatch() {
     }
   }
 
+  /** Browsers block autoplay with sound without a click (e.g. when opening a room link): start muted then. */
   function play() {
     video.muted = false;
-    video.play().catch(() => {
-      video.muted = true;
-      video.play().catch(() => {});
-      overlay('Clique no vídeo para ativar o som.');
-      video.addEventListener('click', () => {
-        video.muted = false;
-        overlay(null);
-      }, { once: true });
-    });
+    video
+      .play()
+      .catch(() => {
+        video.muted = true;
+        return video.play().catch(() => {});
+      })
+      .finally(updateSound);
+  }
+
+  function unmute() {
+    video.muted = false;
+    video.play().catch(() => {});
+    updateSound();
+  }
+
+  /** Persistent button instead of an overlay, so connection messages can't hide it. */
+  function updateSound() {
+    const hasAudio = Boolean(video.srcObject?.getAudioTracks().length);
+    $('unmute-btn').hidden = !(hasAudio && video.muted);
   }
 
   function startStats(peer) {
@@ -122,11 +134,13 @@ export function initWatch() {
         const mbps = last && ((s.bytesReceived - last.bytes) * 8) / ((s.timestamp - last.time) * 1000);
         last = { bytes: s.bytesReceived, time: s.timestamp };
         const codec = report.get(s.codecId)?.mimeType?.split('/')[1] ?? '';
+        const hasAudio = Boolean(video.srcObject?.getAudioTracks().length);
         $('stats').textContent = [
           `${s.frameWidth}×${s.frameHeight}`,
           `${Math.round(s.framesPerSecond ?? 0)} fps`,
           mbps != null && `${mbps.toFixed(1).replace('.', ',')} Mbps`,
           codec,
+          hasAudio ? (video.muted ? 'som mudo' : 'com som') : 'transmissão sem som',
         ]
           .filter(Boolean)
           .join(' · ');
@@ -140,6 +154,7 @@ export function initWatch() {
     pc = null;
     video.srcObject = null;
     $('stats').textContent = '';
+    updateSound();
   }
 
   function leave() {
@@ -179,7 +194,12 @@ export function initWatch() {
   $('leave-btn').addEventListener('click', leave);
   $('fullscreen-btn').addEventListener('click', toggleFullscreen);
   video.addEventListener('dblclick', toggleFullscreen);
-  $('volume').addEventListener('input', (e) => (video.volume = Number(e.target.value)));
+  $('volume').addEventListener('input', (e) => {
+    video.volume = Number(e.target.value);
+    if (video.volume > 0 && video.muted) unmute();
+  });
+  $('unmute-btn').addEventListener('click', unmute);
+  video.addEventListener('click', () => video.muted && unmute());
 
   // Opening a room link on the website joins right away.
   const linkedCode = !IS_APP && codeFromInput(new URLSearchParams(location.search).get('sala') ?? '');
