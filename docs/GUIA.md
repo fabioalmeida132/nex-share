@@ -435,6 +435,7 @@ docker logs -f telashare-turn
 | Todos os espectadores contam como o mesmo IP no limite de tentativas | `TRUST_PROXY` desligado atrás do proxy, ou o nginx sem o `X-Forwarded-For` | `-e TRUST_PROXY=1` e o header do exemplo |
 | Vídeo preto ao transmitir um jogo | jogo em tela cheia exclusiva | use tela cheia em janela ou janela sem bordas |
 | Vídeo travando ou com resolução baixa | pouco upload para o número de espectadores | baixe a qualidade ou o FPS |
+| Transmissão lenta só com o jogo aberto | GPU a 100%: o jogo sem limite de FPS deixa pouco para a captura | o app já pede prioridade alta de GPU (veja "GPU: prioridade alta" na linha de "Ao vivo"); se aparecer "normal", rode o TelaShare como administrador; limitar o FPS do jogo (`fps_max` no CS2) também resolve |
 | Aviso de WebRTC no topo do app (Linux) | WebKitGTK sem WebRTC | assista pelo link no navegador e transmita pelo Windows (veja 5.4) |
 | Sem som na transmissão | "Compartilhar o som do PC" desmarcado, ou a captura de áudio falhou (aparece um aviso amarelo no app) | marque antes de compartilhar; confira se há uma saída de som padrão no Windows |
 | Espectador vê o vídeo, mas sem som | o navegador bloqueou som automático | clique em **🔊 Ativar som** na barra do player |

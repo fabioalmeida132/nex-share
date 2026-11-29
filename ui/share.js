@@ -84,6 +84,7 @@ export async function initShare() {
           `${(stats.kbps / 1000).toFixed(1).replace('.', ',')} Mbps`,
           stats.encoder,
           stats.audio ? 'com som' : 'sem som',
+          stats.gpu_priority,
         ]
           .filter(Boolean)
           .join(' · ')

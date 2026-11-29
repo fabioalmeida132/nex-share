@@ -44,7 +44,6 @@ impl Encoder {
     }
 
     /// NVENC and AMF read the GPU textures from the Desktop Duplication capture directly.
-    #[cfg(windows)]
     fn accepts_gpu_frames(self) -> bool {
         matches!(self, Encoder::Nvenc | Encoder::Amf)
     }
@@ -122,9 +121,6 @@ fn last_line(stderr: &[u8]) -> String {
 
 pub struct VideoOptions {
     pub screen: u32,
-    /// Native height of the chosen screen, when known (Windows), to skip scaling.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub screen_height: Option<u32>,
     pub max_height: u32,
     pub fps: u32,
     pub kbps: u32,
@@ -136,28 +132,24 @@ fn test_source() -> bool {
     std::env::var("TELASHARE_TEST_SOURCE").is_ok_and(|v| v == "1")
 }
 
-fn video_command(o: &VideoOptions) -> Command {
+/// `gpu`: keep frames on the GPU end to end (Windows + NVENC/AMF): Desktop Duplication →
+/// D3D11 scaler/converter → encoder. Without it, frames are copied to system memory and
+/// scaled on the CPU, which stalls when a game keeps the GPU busy.
+fn video_command(o: &VideoOptions, gpu: bool) -> Command {
     let mut cmd = command();
     let scale = format!("scale=-2:min(ih\\,{})", o.max_height);
     if test_source() {
         let src = format!("testsrc2=size=1920x1080:rate={}", o.fps);
         cmd.args(["-re", "-f", "lavfi", "-i", &src, "-vf", &format!("{scale},format=nv12")]);
-        cmd.args(o.encoder.args(o.kbps, o.fps))
-            .args(["-an", "-bsf:v", "h264_metadata=aud=insert", "-f", "h264", "-flush_packets", "1", "pipe:1"]);
-        return cmd;
-    }
-    #[cfg(windows)]
-    {
+    } else if cfg!(windows) {
         let grab = format!("ddagrab=output_idx={}:framerate={}:draw_mouse=1", o.screen, o.fps);
-        cmd.args(["-f", "lavfi", "-i", &grab]);
-        let needs_scale = o.screen_height.map_or(true, |h| h > o.max_height);
-        if needs_scale || !o.encoder.accepts_gpu_frames() {
-            // Copy to system memory (needed by QSV/MF and for CPU scaling).
-            cmd.args(["-vf", &format!("hwdownload,format=bgra,{scale},format=nv12")]);
-        }
-    }
-    #[cfg(not(windows))]
-    {
+        let filters = if gpu {
+            format!("{grab},scale_d3d11=width=-2:height=min(ih\\,{}):format=nv12", o.max_height)
+        } else {
+            format!("{grab},hwdownload,format=bgra,{scale},format=nv12")
+        };
+        cmd.args(["-filter_complex", &filters]);
+    } else {
         let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
         let _ = o.screen; // x11grab captures the whole X screen
         cmd.args(["-f", "x11grab", "-framerate", &o.fps.to_string(), "-draw_mouse", "1", "-i", &display]);
@@ -208,16 +200,39 @@ fn spawn(mut cmd: Command, stdin: Stdio) -> Result<(Child, tokio::task::JoinHand
 }
 
 /// Runs the capture until FFmpeg exits (or the future is dropped, which kills it).
+/// If the all-GPU pipeline fails before producing a frame (old driver, missing D3D11 video
+/// processor), retries once with the CPU pipeline.
 pub async fn run_video(o: VideoOptions, tx: mpsc::Sender<AccessUnit>) -> Result<(), String> {
-    let (mut child, errors) = spawn(video_command(&o), Stdio::null())?;
+    let gpu = cfg!(windows) && !test_source() && o.encoder.accepts_gpu_frames();
+    match run_video_once(&o, &tx, gpu).await {
+        Err(Failure { frames: 0, message }) if gpu => {
+            eprintln!("[telashare] pipeline na GPU falhou ({message}); usando a CPU");
+            run_video_once(&o, &tx, false).await.map_err(|f| f.message)
+        }
+        result => result.map_err(|f| f.message),
+    }
+}
+
+struct Failure {
+    frames: u64,
+    message: String,
+}
+
+async fn run_video_once(o: &VideoOptions, tx: &mpsc::Sender<AccessUnit>, gpu: bool) -> Result<(), Failure> {
+    let fail = |frames, message| Failure { frames, message };
+    let (mut child, errors) = spawn(video_command(o, gpu), Stdio::null()).map_err(|m| fail(0, m))?;
+    #[cfg(windows)]
+    priority::boost(&child);
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut splitter = H264Splitter::default();
     let mut buf = vec![0u8; 256 * 1024];
+    let mut frames = 0u64;
     loop {
         match stdout.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 for unit in splitter.push(&buf[..n]) {
+                    frames += 1;
                     if tx.send(unit).await.is_err() {
                         return Ok(()); // receiver gone: stopping on purpose
                     }
@@ -225,12 +240,13 @@ pub async fn run_video(o: VideoOptions, tx: mpsc::Sender<AccessUnit>) -> Result<
             }
         }
     }
-    let status = child.wait().await.map_err(|e| e.to_string())?;
+    let status = child.wait().await.map_err(|e| fail(frames, e.to_string()))?;
     let last = errors.await.unwrap_or_default();
     if status.success() {
         Ok(())
     } else {
-        Err(format!("A captura de vídeo parou: {}", if last.is_empty() { status.to_string() } else { last }))
+        let reason = if last.is_empty() { status.to_string() } else { last };
+        Err(fail(frames, format!("A captura de vídeo parou: {reason}")))
     }
 }
 
@@ -266,5 +282,47 @@ pub async fn run_audio(tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("A captura de áudio parou: {}", if last.is_empty() { status.to_string() } else { last }))
+    }
+}
+
+/// Like OBS and Sunshine: ask Windows to schedule the capture/encode process ahead of the
+/// game on the GPU (and CPU). "High", not "realtime": realtime is known to freeze NVIDIA drivers.
+#[cfg(windows)]
+pub mod priority {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use tokio::process::Child;
+    use windows::core::{s, w};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Threading::{SetPriorityClass, HIGH_PRIORITY_CLASS};
+
+    const D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH: i32 = 4;
+    static GPU: AtomicU8 = AtomicU8::new(0); // 0 unknown, 1 normal, 2 high
+
+    pub fn boost(child: &Child) {
+        let Some(raw) = child.raw_handle() else { return };
+        let handle = HANDLE(raw as _);
+        unsafe {
+            let _ = SetPriorityClass(handle, HIGH_PRIORITY_CLASS);
+        }
+        let ok = unsafe {
+            LoadLibraryW(w!("gdi32.dll")).ok().and_then(|gdi| GetProcAddress(gdi, s!("D3DKMTSetProcessSchedulingPriorityClass"))).is_some_and(|f| {
+                let set: unsafe extern "system" fn(HANDLE, i32) -> i32 = std::mem::transmute(f);
+                set(handle, D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH) == 0 // STATUS_SUCCESS
+            })
+        };
+        if !ok {
+            eprintln!("[telashare] não foi possível subir a prioridade de GPU da captura");
+        }
+        GPU.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+    }
+
+    pub fn label() -> Option<&'static str> {
+        match GPU.load(Ordering::Relaxed) {
+            2 => Some("GPU: prioridade alta"),
+            1 => Some("GPU: prioridade normal"),
+            _ => None,
+        }
     }
 }

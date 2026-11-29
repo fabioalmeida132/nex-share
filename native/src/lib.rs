@@ -97,6 +97,8 @@ struct Stats {
     kbps: f64,
     encoder: &'static str,
     audio: bool,
+    /// Windows: whether the capture got high GPU priority.
+    gpu_priority: Option<&'static str>,
 }
 
 #[derive(Serialize, Clone)]
@@ -355,7 +357,6 @@ fn session_video_options(session: &Session) -> ffmpeg::VideoOptions {
     let (max_height, kbps) = options.profile();
     ffmpeg::VideoOptions {
         screen: options.screen,
-        screen_height: session.screen_size.map(|(_, h)| h),
         max_height,
         fps: options.fps(),
         kbps,
@@ -405,6 +406,7 @@ fn spawn_video(inner: &Arc<Mutex<Inner>>, session: &Session, stats: Arc<Mutex<Op
                         kbps: window.2 as f64 * 8.0 / elapsed / 1000.0,
                         encoder,
                         audio,
+                        gpu_priority: gpu_priority_label(),
                     });
                     guard.emit();
                     drop(guard);
@@ -448,6 +450,13 @@ fn spawn_audio(inner: &Arc<Mutex<Inner>>, track: Arc<TrackLocalStaticSample>) ->
             guard.emit();
         }
     })
+}
+
+fn gpu_priority_label() -> Option<&'static str> {
+    #[cfg(windows)]
+    return ffmpeg::priority::label();
+    #[cfg(not(windows))]
+    None
 }
 
 /* ------------------------------------------------------------ signaling */
